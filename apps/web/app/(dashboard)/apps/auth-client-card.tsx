@@ -146,7 +146,7 @@ export function AuthClientCard({
                     <FormControl>
                       <Textarea
                         {...field}
-                        className="min-h-[88px] resize-y border-0 bg-transparent px-2 rounded-md transition-colors hover:bg-muted/50 shadow-none focus-visible:ring-0 text-sm"
+                        className="min-h-[88px] resize-y border-0 bg-transparent px-2 rounded-md transition-colors hover:bg-muted/50 shadow-none focus-visible:ring-0 text-base sm:text-sm"
                         value={redirectUrisInput}
                         aria-invalid={!!redirectErrorMessage}
                         onChange={(event) => {
@@ -189,7 +189,7 @@ export function AuthClientCard({
                     <FormControl>
                       <Textarea
                         {...field}
-                        className="min-h-[88px] resize-y border-0 bg-transparent px-2 rounded-md transition-colors hover:bg-muted/50 shadow-none focus-visible:ring-0 text-sm"
+                        className="min-h-[88px] resize-y border-0 bg-transparent px-2 rounded-md transition-colors hover:bg-muted/50 shadow-none focus-visible:ring-0 text-base sm:text-sm"
                         value={postLogoutUrisInput}
                         aria-invalid={!!postLogoutErrorMessage}
                         onChange={(event) => {

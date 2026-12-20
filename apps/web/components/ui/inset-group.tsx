@@ -81,7 +81,7 @@ const InsetInput = React.forwardRef<
   <Input
     ref={ref}
     className={cn(
-      'hover:bg-muted/50 h-auto rounded-md border-0 bg-transparent px-2 py-1 text-right font-mono text-sm shadow-none transition-colors focus-visible:ring-0',
+      'hover:bg-muted/50 h-auto rounded-md border-0 bg-transparent px-2 py-1 text-right font-mono text-base shadow-none transition-colors focus-visible:ring-0 sm:text-sm',
       className,
     )}
     {...props}

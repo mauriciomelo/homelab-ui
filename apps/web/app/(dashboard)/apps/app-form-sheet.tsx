@@ -11,6 +11,7 @@ import {
 import { Form } from '@/components/ui/form';
 import { Button } from '@/components/ui/button';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { X } from 'lucide-react';
 import { defaultAppBundleData, type AppBundleSchema } from '@/app/api/schemas';
 import { ApplicationForm, useApplicationForm } from './application-form';
 import { AppDropArea, useAppDropArea } from './app-drop-area';
@@ -36,7 +37,16 @@ export function AppFormSheet(props: AppFormSheetProps) {
     <Sheet open={props.open} onOpenChange={props.onOpenChange}>
       <SheetContent
         showCloseButton={false}
-        className="bg-muted w-full max-w-full sm:w-[680px] sm:max-w-[680px]"
+        onOpenAutoFocus={(event) => {
+          if (
+            session?.mode === 'edit' &&
+            typeof window !== 'undefined' &&
+            window.matchMedia('(max-width: 639px)').matches
+          ) {
+            event.preventDefault();
+          }
+        }}
+        className="bg-muted w-full max-w-full gap-0 sm:w-[680px] sm:max-w-[680px] sm:gap-4"
       >
         {props.open && session ? (
           <AppFormSheetBody
@@ -77,18 +87,38 @@ function AppFormSheetBody({
         autoComplete="off"
         className="flex min-h-0 flex-1 flex-col"
       >
-        <SheetHeader>
-          <SheetTitle>
-            {mode === 'create' ? 'Create New App' : session.identifier.appName}
-          </SheetTitle>
-          <SheetDescription>
-            {mode === 'create'
-              ? 'Configure your new application.'
-              : "Edit the App's configuration."}
-          </SheetDescription>
+        <SheetHeader className="border-b sm:border-b-0">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <SheetTitle className="truncate">
+                {mode === 'create'
+                  ? 'Create New App'
+                  : session.identifier.appName}
+              </SheetTitle>
+              <SheetDescription>
+                {mode === 'create'
+                  ? 'Configure your new application.'
+                  : "Edit the App's configuration."}
+              </SheetDescription>
+            </div>
+            <SheetClose asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Close"
+                className="text-muted-foreground -mt-1 -mr-2 h-8 w-8 shrink-0 sm:hidden"
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </SheetClose>
+          </div>
         </SheetHeader>
         <AppDropArea className="min-h-0 flex-1" {...dropArea.dropAreaProps}>
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div
+            data-testid="app-form-scroll-container"
+            className="min-h-0 flex-1 overflow-y-auto"
+          >
             <ApplicationForm className="p-4" {...form} />
           </div>
         </AppDropArea>
@@ -99,13 +129,21 @@ function AppFormSheetBody({
             </AlertDescription>
           </Alert>
         ) : null}
-        <SheetFooter className="flex-row justify-end">
+        <SheetFooter className="flex-row justify-end border-t sm:border-t-0">
           <SheetClose asChild>
-            <Button type="button" variant="outline">
+            <Button
+              type="button"
+              variant="outline"
+              className="flex-1 sm:flex-initial"
+            >
               Cancel
             </Button>
           </SheetClose>
-          <Button type="submit" disabled={pending}>
+          <Button
+            type="submit"
+            disabled={pending}
+            className="flex-1 sm:flex-initial"
+          >
             {pending ? pendingLabel : idleLabel}
           </Button>
         </SheetFooter>

@@ -42,7 +42,7 @@ export function VolumeMountsSection({
   onAdd,
   onRemove,
 }: VolumeMountsSectionProps) {
-  const fieldClassName = 'font-mono text-sm m-0';
+  const fieldClassName = 'font-mono text-base sm:text-sm m-0';
   const hasPersistentVolumeClaims = persistentVolumeClaims.length > 0;
   const { control, name } = volumeMountsLens.defined().interop();
 

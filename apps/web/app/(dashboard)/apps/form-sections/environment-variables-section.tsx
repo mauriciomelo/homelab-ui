@@ -79,7 +79,7 @@ const authClientKeyLabels = {
 } satisfies Record<AuthClientKey, string>;
 
 const fieldClassName =
-  'h-auto py-1 border-0 bg-transparent px-2 rounded-md transition-colors hover:bg-muted/50 font-mono text-sm shadow-none focus-visible:ring-0';
+  'h-auto py-1 border-0 bg-transparent px-2 rounded-md transition-colors hover:bg-muted/50 font-mono text-base sm:text-sm shadow-none focus-visible:ring-0';
 
 const hasSecretRef = (
   envVariable: EnvVariable | undefined,
@@ -863,7 +863,7 @@ export function EnvironmentVariablesSection({
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between px-1">
+      <div className="flex flex-wrap items-center justify-between gap-y-1 px-1">
         <InsetSectionTitle id="env-vars-title" className="pb-0">
           Environment Variables
         </InsetSectionTitle>
