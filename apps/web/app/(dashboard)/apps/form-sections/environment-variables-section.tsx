@@ -689,12 +689,12 @@ function EnvVariableRow({
   };
 
   return (
-    <InsetRow className="items-start">
+    <InsetRow className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2 sm:flex sm:items-start sm:gap-4">
       <FormField
         control={nameInterop.control}
         name={nameInterop.name}
         render={({ field }) => (
-          <FormItem className="space-y-0">
+          <FormItem className="col-start-1 row-start-1 min-w-0 space-y-0 sm:w-[180px] sm:shrink-0">
             <FormControl>
               <InsetInput
                 placeholder="VARIABLE_NAME"
@@ -703,7 +703,7 @@ function EnvVariableRow({
                 spellCheck={false}
                 className={cn(
                   fieldClassName,
-                  'w-[180px] text-left font-semibold text-blue-700',
+                  'w-full text-left font-semibold text-blue-700 sm:w-[180px]',
                 )}
                 {...field}
               />
@@ -712,7 +712,7 @@ function EnvVariableRow({
           </FormItem>
         )}
       />
-      <div className="flex min-w-0 flex-1 items-start gap-1">
+      <div className="col-span-2 row-start-2 flex min-w-0 flex-1 items-start gap-1 sm:col-span-1">
         <EnvVariableValueControl
           valueLens={valueLens}
           storedRef={storedRef}
@@ -762,7 +762,7 @@ function EnvVariableRow({
         size="icon"
         onClick={() => onRemove(index)}
         aria-label={varName ? `Remove variable ${varName}` : 'Remove variable'}
-        className="text-muted-foreground h-8 w-8 shrink-0"
+        className="text-muted-foreground col-start-2 row-start-1 h-8 w-8 shrink-0 sm:order-last"
       >
         <Trash2 className="h-4 w-4" />
       </Button>
@@ -904,7 +904,7 @@ export function EnvironmentVariablesSection({
         render={() => (
           <InsetGroup role="group" aria-labelledby="env-vars-title">
             {fields.length > 0 && (
-              <div className="bg-muted/50 text-muted-foreground flex items-center gap-4 px-4 py-2 text-xs font-medium">
+              <div className="bg-muted/50 text-muted-foreground hidden items-center gap-4 px-4 py-2 text-xs font-medium sm:flex">
                 <span className="w-[180px]">Name</span>
                 <span className="flex-1">Value</span>
                 <div className="w-28" />

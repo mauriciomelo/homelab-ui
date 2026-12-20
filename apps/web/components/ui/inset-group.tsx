@@ -65,7 +65,7 @@ const InsetLabel = React.forwardRef<
     <Comp
       ref={ref}
       className={cn(
-        'text-foreground flex w-40 shrink-0 items-center gap-2 text-sm font-medium',
+        'text-foreground flex w-full shrink-0 items-center gap-2 text-sm font-medium sm:w-40',
         className,
       )}
       {...props}

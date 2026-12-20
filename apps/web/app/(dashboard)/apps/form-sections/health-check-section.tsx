@@ -68,21 +68,24 @@ export function HealthCheckSection({
       <InsetGroup role="group" aria-labelledby="health-check-title">
         {isEnabled ? (
           <>
-            <div className="bg-muted/50 text-muted-foreground flex items-center gap-4 px-4 py-2 text-xs font-medium">
+            <div className="bg-muted/50 text-muted-foreground hidden items-center gap-4 px-4 py-2 text-xs font-medium sm:flex">
               <div className="w-8" />
               <span className="w-1/4">Type</span>
               <span className="flex-1">Path</span>
               <span className="w-1/4">Port</span>
             </div>
-            <InsetRow>
-              <div className="text-muted-foreground flex w-8 items-center justify-center">
+            <InsetRow className="grid grid-cols-2 items-start gap-2 sm:flex sm:items-center sm:gap-4">
+              <div className="text-muted-foreground hidden w-8 items-center justify-center sm:flex">
                 <Activity className="h-4 w-4" />
               </div>
               <FormField
                 control={typeInterop.control}
                 name={typeInterop.name}
                 render={({ field }) => (
-                  <FormItem className="w-1/4 space-y-0">
+                  <FormItem className="space-y-1 sm:w-1/4 sm:space-y-0">
+                    <span className="text-muted-foreground block px-2 text-xs font-medium sm:hidden">
+                      Type
+                    </span>
                     <div className="flex-1 space-y-0">
                       <Select
                         onValueChange={field.onChange}
@@ -109,7 +112,10 @@ export function HealthCheckSection({
                 control={pathInterop.control}
                 name={pathInterop.name}
                 render={({ field }) => (
-                  <FormItem className="flex-1 space-y-0">
+                  <FormItem className="col-span-2 order-last space-y-1 sm:order-none sm:col-span-1 sm:flex-1 sm:space-y-0">
+                    <span className="text-muted-foreground block px-2 text-xs font-medium sm:hidden">
+                      Path
+                    </span>
                     <FormControl>
                       <InsetInput
                         placeholder="/"
@@ -127,7 +133,10 @@ export function HealthCheckSection({
                 control={portInterop.control}
                 name={portInterop.name}
                 render={({ field }) => (
-                  <FormItem className="w-1/4 space-y-0">
+                  <FormItem className="space-y-1 sm:w-1/4 sm:space-y-0">
+                    <span className="text-muted-foreground block px-2 text-xs font-medium sm:hidden">
+                      Port
+                    </span>
                     <div className="flex-1 space-y-0">
                       <Select
                         onValueChange={field.onChange}

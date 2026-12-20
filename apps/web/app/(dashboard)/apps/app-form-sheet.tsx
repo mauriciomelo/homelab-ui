@@ -36,7 +36,7 @@ export function AppFormSheet(props: AppFormSheetProps) {
     <Sheet open={props.open} onOpenChange={props.onOpenChange}>
       <SheetContent
         showCloseButton={false}
-        className="bg-muted w-[680px] sm:max-w-[680px]"
+        className="bg-muted w-full max-w-full sm:w-[680px] sm:max-w-[680px]"
       >
         {props.open && session ? (
           <AppFormSheetBody
