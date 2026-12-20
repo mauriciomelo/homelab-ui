@@ -1,0 +1,22 @@
+# Apply in each namespace where the controller manages authentication exceptions.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tesselar-login-exceptions
+rules:
+  - apiGroups: ["traefik.io"]
+    resources: ["ingressroutes"]
+    verbs: ["get", "create", "update", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tesselar-login-exceptions
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: tesselar-login-exceptions
+subjects:
+  - kind: ServiceAccount
+    name: tesselar
+    namespace: tesselar-system

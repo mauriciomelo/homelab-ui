@@ -33,6 +33,9 @@ const {
     },
     mockCustomObjectsApiClient: {
       getNamespacedCustomObject: vi.fn(),
+      createNamespacedCustomObject: vi.fn(),
+      replaceNamespacedCustomObject: vi.fn(),
+      deleteNamespacedCustomObject: vi.fn(),
       replaceNamespacedCustomObjectStatus: vi.fn(),
     },
     mockNetworkingApiClient: {
@@ -179,6 +182,98 @@ describe('registerAppController', () => {
         }),
       }),
     });
+  });
+
+  it('creates, updates and removes only the App-owned exception route', async () => {
+    mockApiextensionsV1ApiClient.readCustomResourceDefinition.mockResolvedValue(
+      {},
+    );
+    await registerAppController();
+    const onEvent = mockWatch.watch.mock.calls[0][2];
+    const app = produce(baseAppManifest, (draft) => {
+      draft.spec.ingress.authentication = {
+        enabled: true,
+        exceptions: [{ method: 'POST', path: '/events' }],
+      };
+    });
+    const metadata = { name: 'my-app', namespace: 'my-app', uid: 'app-uid' };
+    const api = mockCustomObjectsApiClient;
+    api.getNamespacedCustomObject.mockRejectedValueOnce({ code: 404 });
+    await onEvent('ADDED', { ...app, metadata });
+    const route = api.createNamespacedCustomObject.mock.calls[0][0].body;
+    expect(route.metadata).toMatchObject({
+      name: 'my-app-auth-exceptions',
+      namespace: 'my-app',
+      ownerReferences: [
+        expect.objectContaining({ uid: 'app-uid', controller: true }),
+      ],
+    });
+    const existing = {
+      metadata: { ...route.metadata, uid: 'route-uid', resourceVersion: '8' },
+    };
+    mockNetworkingApiClient.readNamespacedIngress.mockResolvedValue({
+      metadata: {
+        resourceVersion: '4',
+        annotations: { 'tesselar.io/has-auth-exceptions': 'true' },
+      },
+    });
+    api.getNamespacedCustomObject.mockResolvedValueOnce(existing);
+    const changed = produce(app, (draft) => {
+      draft.spec.ingress.authentication = {
+        enabled: true,
+        exceptions: [{ method: 'POST', path: '/other' }],
+      };
+    });
+    await onEvent('MODIFIED', { ...changed, metadata });
+    const updated = api.replaceNamespacedCustomObject.mock.calls[0][0].body;
+    expect(updated.metadata.resourceVersion).toBe('8');
+    expect(updated.spec.routes).toHaveLength(1);
+    expect(updated.spec.routes[0].match).toContain('Path(`/other`)');
+    api.getNamespacedCustomObject.mockResolvedValueOnce(existing);
+    await onEvent('MODIFIED', { ...baseAppManifest, metadata });
+    expect(api.deleteNamespacedCustomObject).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'my-app-auth-exceptions',
+        body: { preconditions: { uid: 'route-uid', resourceVersion: '8' } },
+      }),
+    );
+    expect(
+      mockNetworkingApiClient.replaceNamespacedIngress.mock.calls.at(-1)?.[0].body
+        .metadata.annotations,
+    ).toEqual({});
+  });
+
+  it('keeps the protection marker when a conflicting route prevents cleanup', async () => {
+    mockApiextensionsV1ApiClient.readCustomResourceDefinition.mockResolvedValue(
+      {},
+    );
+    await registerAppController();
+    mockNetworkingApiClient.readNamespacedIngress.mockResolvedValue({
+      metadata: {
+        resourceVersion: '4',
+        annotations: { 'tesselar.io/has-auth-exceptions': 'true' },
+      },
+    });
+    mockCustomObjectsApiClient.getNamespacedCustomObject.mockResolvedValueOnce({
+      metadata: {
+        uid: 'other',
+        resourceVersion: '8',
+        ownerReferences: [{ uid: 'other-app', controller: true }],
+      },
+    });
+    await mockWatch.watch.mock.calls[0][2]('MODIFIED', {
+      ...baseAppManifest,
+      metadata: { name: 'my-app', namespace: 'my-app', uid: 'app-uid' },
+    });
+    expect(
+      mockCustomObjectsApiClient.deleteNamespacedCustomObject,
+    ).not.toHaveBeenCalled();
+    expect(
+      mockNetworkingApiClient.replaceNamespacedIngress,
+    ).not.toHaveBeenCalled();
+    expect(
+      mockCustomObjectsApiClient.replaceNamespacedCustomObjectStatus,
+    ).not.toHaveBeenCalled();
   });
 
   it('creates generated runtime resources on ADDED', async () => {

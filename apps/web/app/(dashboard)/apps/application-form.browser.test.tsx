@@ -128,6 +128,58 @@ describe('Apps Page', () => {
 });
 
 describe('ApplicationForm', () => {
+  test('edits shared login and exact exceptions from the app sheet', async ({
+    worker,
+  }) => {
+    const user = userEvent.setup();
+    let saved: AppBundleSchema | undefined;
+    const app = produce(baseApp, (draft) => {
+      draft.app.spec.ingress.authentication = {
+        enabled: true,
+        exceptions: [{ method: 'GET', path: '/legacy' }],
+      };
+    });
+    worker.use(
+      http.post('*/api/app/rpc/apps/watchApps', () =>
+        orpcEventStreamResponse([[app]]),
+      ),
+      http.post('*/api/app/rpc/apps/update', async ({ request }) => {
+        saved = appBundleSchema.parse(await readOrpcInput(request));
+        return orpcJsonResponse({ success: true });
+      }),
+    );
+    await renderWithProviders(<Apps />);
+    await expect
+      .element(page.getByRole('img', { name: 'Shared login requested' }))
+      .toBeInTheDocument();
+    await user.click(page.getByText('my-app'));
+    const toggle = page.getByRole('switch', { name: 'Require authentication' });
+    await expect.element(toggle).toBeChecked();
+    await user.click(page.getByText('Authentication exceptions (1)'));
+    await expect
+      .element(page.getByRole('textbox', { name: 'Exact path 1' }))
+      .toHaveValue('/legacy');
+    await user.click(toggle);
+    await expect
+      .element(page.getByText(/Authentication exceptions/))
+      .not.toBeInTheDocument();
+    await user.click(toggle);
+    await user.click(page.getByText('Authentication exceptions (0)'));
+    await user.click(page.getByRole('button', { name: 'Add exception' }));
+    const path = page.getByRole('textbox', { name: 'Exact path 1' });
+    await user.fill(path, '/hooks/*');
+    await user.click(page.getByRole('button', { name: 'Update' }));
+    await expect.element(page.getByText(/Enter an exact path/)).toBeVisible();
+    await user.fill(path, '/hooks/events');
+    await user.click(page.getByRole('button', { name: 'Update' }));
+    await expect
+      .poll(() => saved?.app.spec.ingress.authentication)
+      .toEqual({
+        enabled: true,
+        exceptions: [{ path: '/hooks/events', method: 'POST' }],
+      });
+  });
+
   test('displays validation error when CPU is 0', async ({ worker }) => {
     const user = userEvent.setup();
     worker.use(

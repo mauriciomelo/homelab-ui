@@ -7,7 +7,12 @@ import { z } from 'zod';
 import { APP_STATUS } from '@/app/constants';
 import { logger } from '@/lib/logger';
 import { applyDeploymentJsonPatches } from './app-deployment-overrides';
-import { toManifests } from './app-k8s-adapter';
+import {
+  exceptionMarker,
+  exceptionRouteName,
+  toManifests,
+  type AppManifests,
+} from './app-k8s-adapter';
 import {
   apiextensionsV1Api,
   appsApi,
@@ -490,8 +495,10 @@ async function reconcileApp(apiObj: WatchedApp) {
     spec: apiObj.spec,
   });
 
-  const domain = await getClusterDomain();
-  const { deployment, service, ingress } = toManifests(app);
+  const { domain, authMiddleware } = await getClusterIngressConfig();
+  const { deployment, service, ingress, exceptionRoute } = toManifests(
+    app, domain, authMiddleware,
+  );
   const patchedDeployment = applyDeploymentJsonPatches({
     deployment,
     patches: app.spec.overrides?.deploymentJsonPatches,
@@ -507,27 +514,17 @@ async function reconcileApp(apiObj: WatchedApp) {
     },
   ];
 
+  // Install the access policy before exposing a new workload or changing its port.
+  await applyIngress(
+    withControlledMetadata(ingress, namespace, ownerReferences),
+    exceptionRoute,
+    ownerReferences,
+  );
   await Promise.all([
     applyDeployment(
       withControlledMetadata(patchedDeployment, namespace, ownerReferences),
     ),
     applyService(withControlledMetadata(service, namespace, ownerReferences)),
-    applyIngress(
-      withControlledMetadata(
-        {
-          ...ingress,
-          spec: {
-            ...ingress.spec,
-            rules: ingress.spec.rules.map((rule) => ({
-              ...rule,
-              host: `${name}.${domain}`,
-            })),
-          },
-        },
-        namespace,
-        ownerReferences,
-      ),
-    ),
   ]);
 
   reconcileLogger.info({ domain }, 'Applied app runtime resources');
@@ -702,7 +699,7 @@ async function buildAppStatus({
   });
 }
 
-async function getClusterDomain() {
+async function getClusterIngressConfig() {
   const configMap = await coreApi().readNamespacedConfigMap({
     name: systemConfigName,
     namespace: systemConfigNamespace,
@@ -717,7 +714,7 @@ async function getClusterDomain() {
 
   appControllerLogger.debug({ domain }, 'Loaded cluster domain');
 
-  return domain;
+  return { domain, authMiddleware: configMap.data?.authMiddleware };
 }
 
 function withControlledMetadata<T extends { metadata: k8s.V1ObjectMeta }>(
@@ -873,29 +870,92 @@ async function applyService(service: k8s.V1Service) {
   }
 }
 
-async function applyIngress(ingress: k8s.V1Ingress) {
+const routeResource = {
+  group: 'traefik.io',
+  version: 'v1alpha1',
+  plural: 'ingressroutes',
+};
+
+const routeMetadata = z.object({
+  metadata: z.object({
+    uid: z.string(),
+    resourceVersion: z.string(),
+    ownerReferences: z
+      .array(z.object({ uid: z.string(), controller: z.boolean().optional() }))
+      .optional(),
+  }),
+});
+
+async function reconcileExceptions(
+  namespace: string,
+  name: string,
+  route: AppManifests['exceptionRoute'],
+  owners: k8s.V1OwnerReference[],
+) {
+  const client = customObjectsApi();
+  const key = { ...routeResource, namespace, name: exceptionRouteName(name) };
+  const existing: unknown = await client
+    .getNamespacedCustomObject(key)
+    .catch((err: unknown) => {
+      if (!isKubernetesError(err) || err.code !== 404) throw err;
+      return undefined;
+    });
+  if (existing === undefined) {
+    if (route)
+      await client.createNamespacedCustomObject({
+        ...routeResource,
+        namespace,
+        body: withControlledMetadata(route, namespace, owners),
+      });
+    return;
+  }
+
+  const { metadata } = routeMetadata.parse(existing);
+  assert(
+    metadata.ownerReferences?.some(
+      (owner) => owner.controller && owner.uid === owners[0].uid,
+    ),
+    'Refusing to modify an IngressRoute owned by another resource',
+  );
+  const { uid, resourceVersion } = metadata;
+  if (!route) {
+    await client.deleteNamespacedCustomObject({
+      ...key,
+      body: { preconditions: { uid, resourceVersion } },
+    });
+    return;
+  }
+  const desired = withControlledMetadata(route, namespace, owners);
+  await client.replaceNamespacedCustomObject({
+    ...key,
+    body: { ...desired, metadata: { ...desired.metadata, resourceVersion } },
+  });
+}
+
+async function applyIngress(
+  ingress: k8s.V1Ingress,
+  route: AppManifests['exceptionRoute'],
+  owners: k8s.V1OwnerReference[],
+) {
   const client = networkingApi();
   const metadata = ingress.metadata;
-
-  assert(metadata?.name, 'Ingress name must be defined');
-  assert(metadata.namespace, 'Ingress namespace must be defined');
-
-  const name = metadata.name;
-  const namespace = metadata.namespace;
-  const ingressLogger = appControllerLogger.child({
-    operation: 'apply-ingress',
-    name,
-    namespace,
-    resource: 'ingress',
-  });
-
-  try {
-    const current = await client.readNamespacedIngress({
-      name,
-      namespace,
+  assert(
+    metadata?.name && metadata.namespace,
+    'Ingress must have a name and namespace',
+  );
+  const { name, namespace } = metadata;
+  const current = await client
+    .readNamespacedIngress({ name, namespace })
+    .catch((err: unknown) => {
+      if (!isKubernetesError(err) || err.code !== 404) throw err;
+      return undefined;
     });
 
-    ingressLogger.info('Replacing ingress');
+  // Keep the marker until cleanup succeeds. Ordinary apps need no Traefik CRD access.
+  if (!route && current?.metadata?.annotations?.[exceptionMarker] === 'true') {
+    await reconcileExceptions(namespace, name, undefined, owners);
+  }
+  if (current) {
     await client.replaceNamespacedIngress({
       name,
       namespace,
@@ -907,18 +967,10 @@ async function applyIngress(ingress: k8s.V1Ingress) {
         },
       },
     });
-  } catch (error) {
-    if (isKubernetesError(error) && error.code === 404) {
-      ingressLogger.info('Creating ingress');
-      await client.createNamespacedIngress({
-        namespace,
-        body: ingress,
-      });
-      return;
-    }
-
-    throw error;
+  } else {
+    await client.createNamespacedIngress({ namespace, body: ingress });
   }
+  if (route) await reconcileExceptions(namespace, name, route, owners);
 }
 
 function getAppLogContext(app: WatchedApp) {
