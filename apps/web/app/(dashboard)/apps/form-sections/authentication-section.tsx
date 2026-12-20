@@ -90,7 +90,7 @@ function Exceptions() {
         <div key={row.id} className="mt-2">
           <div className="flex items-center gap-2">
             <select
-              className="bg-background rounded-md border p-1.5 text-xs"
+              className="bg-background rounded-md border p-1.5 text-base sm:text-xs"
               aria-label={`Method ${index + 1}`}
               {...register(
                 `app.spec.ingress.authentication.exceptions.${index}.method`,

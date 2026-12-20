@@ -42,7 +42,7 @@ export function VolumeMountsSection({
   onAdd,
   onRemove,
 }: VolumeMountsSectionProps) {
-  const fieldClassName = 'font-mono text-sm m-0';
+  const fieldClassName = 'font-mono text-base sm:text-sm m-0';
   const hasPersistentVolumeClaims = persistentVolumeClaims.length > 0;
   const { control, name } = volumeMountsLens.defined().interop();
 
@@ -68,7 +68,7 @@ export function VolumeMountsSection({
           </div>
           <InsetGroup role="group" aria-labelledby="volume-mounts-title">
             {volumeMountFields.length > 0 && (
-              <div className="flex items-center gap-4 bg-muted/50 px-4 py-2 text-xs font-medium text-muted-foreground">
+              <div className="hidden items-center gap-4 bg-muted/50 px-4 py-2 text-xs font-medium text-muted-foreground sm:flex">
                 <span className="w-1/3">Mount Path</span>
                 <span className="flex-1">Persistent Volume</span>
                 <div className="w-8" />
@@ -85,15 +85,19 @@ export function VolumeMountsSection({
                   .interop();
 
                 return (
-                  <InsetRow key={item.id}>
+                  <InsetRow
+                    key={item.id}
+                    className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:flex sm:items-center sm:gap-4"
+                  >
                     <FormField
                       control={mountPathInterop.control}
                       name={mountPathInterop.name}
                       render={({ field }) => (
-                        <FormItem className="w-1/3 space-y-0">
+                        <FormItem className="col-start-1 row-start-1 min-w-0 space-y-0 sm:w-1/3">
                           <FormControl>
                             <InsetInput
                               placeholder="/data"
+                              aria-label="Mount Path"
                               className={cn(fieldClassName, 'text-left')}
                               {...field}
                             />
@@ -106,7 +110,7 @@ export function VolumeMountsSection({
                       control={volumeNameInterop.control}
                       name={volumeNameInterop.name}
                       render={({ field }) => (
-                        <FormItem className="flex-1 space-y-0">
+                        <FormItem className="col-span-2 row-start-2 min-w-0 space-y-0 sm:col-span-1 sm:flex-1">
                           <Select
                             onValueChange={field.onChange}
                             value={field.value}
@@ -154,7 +158,8 @@ export function VolumeMountsSection({
                       variant="ghost"
                       size="icon"
                       onClick={() => onRemove(index)}
-                      className="h-8 w-8 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity"
+                      aria-label="Remove Volume Mount"
+                      className="col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground opacity-100 transition-opacity focus-visible:opacity-100 [@media(hover:hover)]:sm:opacity-0 [@media(hover:hover)]:sm:group-hover:opacity-100"
                     >
                       <Trash2 className="h-4 w-4" />
                     </Button>

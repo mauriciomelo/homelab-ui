@@ -67,7 +67,7 @@ export function PortsSection({
         </Button>
       </div>
       <InsetGroup role="group" aria-labelledby="ports-title">
-        <div className="bg-muted/50 text-muted-foreground flex items-center gap-4 px-4 py-2 text-xs font-medium">
+        <div className="bg-muted/50 text-muted-foreground flex items-center gap-2 px-3 py-2 text-xs font-medium sm:gap-4 sm:px-4">
           <span className="w-1/3">Port Name</span>
           <span className="flex-1">Port Number</span>
           <div className="w-[72px]" />
@@ -89,7 +89,7 @@ export function PortsSection({
           const isWebPort = ingress.port.name === currentPortName;
 
           return (
-            <InsetRow key={item.id}>
+            <InsetRow key={item.id} className="gap-2 sm:gap-4">
               <FormField
                 control={nameInterop.control}
                 name={nameInterop.name}
@@ -170,7 +170,7 @@ export function PortsSection({
                   size="icon"
                   onClick={() => onRemove(index)}
                   disabled={fields.length === 1}
-                  className="text-muted-foreground h-8 w-8 shrink-0 opacity-0 transition-opacity group-hover:opacity-100"
+                  className="text-muted-foreground h-8 w-8 shrink-0 opacity-100 transition-opacity focus-visible:opacity-100 [@media(hover:hover)]:sm:opacity-0 [@media(hover:hover)]:sm:group-hover:opacity-100"
                   aria-label="Remove Port"
                   data-testid={`remove-port-${index}`}
                 >

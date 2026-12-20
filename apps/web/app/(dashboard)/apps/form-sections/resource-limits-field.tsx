@@ -79,14 +79,14 @@ export function ResourceLimitsField({
       </InsetSectionTitle>
       <InsetGroup role="group" aria-labelledby="resource-limits-title">
         <InsetRow asChild>
-          <FormItem className="space-y-0">
+          <FormItem className="flex-col items-stretch gap-1.5 space-y-0 sm:flex-row sm:items-center sm:gap-4">
             <InsetLabel asChild>
               <FormLabel>
                 <Cpu className="text-muted-foreground h-4 w-4" />
                 Preset
               </FormLabel>
             </InsetLabel>
-            <div className="flex min-w-0 flex-1 justify-end">
+            <div className="flex min-w-0 flex-1 justify-start sm:justify-end">
               <Select
                 value={selectedSize}
                 onValueChange={(value) => {
@@ -99,7 +99,7 @@ export function ResourceLimitsField({
                 }}
               >
                 <FormControl>
-                  <SelectTrigger className="hover:bg-muted/50 flex h-auto w-full justify-end gap-2 rounded-md border-0 bg-transparent px-2 py-1 text-right shadow-none transition-colors focus:ring-0 [&_[data-slot=select-value]]:line-clamp-none">
+                  <SelectTrigger className="hover:bg-muted/50 flex h-auto w-full justify-between gap-2 rounded-md border-0 bg-transparent px-2 py-1 text-left shadow-none transition-colors focus:ring-0 sm:justify-end sm:text-right [&_[data-slot=select-value]]:line-clamp-none">
                     <SelectValue placeholder="Select resource limits" />
                   </SelectTrigger>
                 </FormControl>
@@ -135,7 +135,7 @@ export function ResourceLimitsField({
               name={cpuInterop.name}
               render={({ field }) => (
                 <InsetRow asChild>
-                  <FormItem className="space-y-0">
+                  <FormItem className="flex-col items-stretch gap-1.5 space-y-0 sm:flex-row sm:items-center sm:gap-4">
                     <InsetLabel asChild>
                       <FormLabel>CPU</FormLabel>
                     </InsetLabel>
@@ -158,7 +158,7 @@ export function ResourceLimitsField({
               name={memoryInterop.name}
               render={({ field }) => (
                 <InsetRow asChild>
-                  <FormItem className="space-y-0">
+                  <FormItem className="flex-col items-stretch gap-1.5 space-y-0 sm:flex-row sm:items-center sm:gap-4">
                     <InsetLabel asChild>
                       <FormLabel>Memory</FormLabel>
                     </InsetLabel>

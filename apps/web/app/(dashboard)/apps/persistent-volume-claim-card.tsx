@@ -89,18 +89,18 @@ export function PersistentVolumeClaimCard({
           <CollapsibleTrigger asChild>
             <button
               type="button"
-              className="flex flex-1 cursor-pointer items-center gap-2 text-left outline-none"
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left outline-none"
             >
               <ChevronRight
                 className={cn(
-                  'h-4 w-4 transition-transform text-muted-foreground',
+                  'h-4 w-4 shrink-0 transition-transform text-muted-foreground',
                   isOpen && 'rotate-90',
                 )}
               />
-              <HardDrive className="text-muted-foreground h-4 w-4" />
+              <HardDrive className="text-muted-foreground h-4 w-4 shrink-0" />
               <span
                 id={`persistent-volume-title-${index}`}
-                className="text-sm font-medium"
+                className="min-w-0 truncate text-sm font-medium"
               >
                 Persistent Volume
                 {resource.metadata.name && (
@@ -134,7 +134,7 @@ export function PersistentVolumeClaimCard({
             name={nameInterop.name}
             render={({ field }) => (
               <InsetRow asChild>
-                <FormItem className="space-y-0">
+                <FormItem className="flex-col items-stretch gap-1.5 space-y-0 sm:flex-row sm:items-center sm:gap-4">
                   <InsetLabel asChild>
                     <FormLabel>Name</FormLabel>
                   </InsetLabel>
@@ -151,7 +151,7 @@ export function PersistentVolumeClaimCard({
             name={storageInterop.name}
             render={({ field }) => (
               <InsetRow asChild>
-                <FormItem className="space-y-0">
+                <FormItem className="flex-col items-stretch gap-1.5 space-y-0 sm:flex-row sm:items-center sm:gap-4">
                   <InsetLabel asChild>
                     <Label htmlFor={`pvc-storage-${index}`}>Storage</Label>
                   </InsetLabel>
@@ -173,7 +173,7 @@ export function PersistentVolumeClaimCard({
             name={accessModesInterop.name}
             render={({ field }) => (
               <InsetRow asChild>
-                <FormItem className="space-y-0">
+                <FormItem className="flex-col items-stretch gap-1.5 space-y-0 sm:flex-row sm:items-center sm:gap-4">
                   <InsetLabel asChild>
                     <FormLabel>Access Mode</FormLabel>
                   </InsetLabel>

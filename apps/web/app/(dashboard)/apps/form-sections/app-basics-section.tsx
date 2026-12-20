@@ -41,7 +41,7 @@ export function AppBasicsSection({ lens, mode }: AppBasicsSectionProps) {
           name={nameInterop.name}
           render={({ field }) => (
             <InsetRow asChild>
-              <FormItem className="space-y-0">
+              <FormItem className="flex-col items-stretch gap-1.5 space-y-0 sm:flex-row sm:items-center sm:gap-4">
                 <InsetLabel asChild>
                   <FormLabel>App Name</FormLabel>
                 </InsetLabel>
@@ -49,6 +49,7 @@ export function AppBasicsSection({ lens, mode }: AppBasicsSectionProps) {
                   <InsetInput
                     placeholder="App Name"
                     readOnly={mode === 'edit'}
+                    className="text-left sm:text-right"
                     {...field}
                   />
                 </FormControl>
@@ -62,7 +63,7 @@ export function AppBasicsSection({ lens, mode }: AppBasicsSectionProps) {
           name={imageInterop.name}
           render={({ field }) => (
             <InsetRow asChild>
-              <FormItem className="space-y-0">
+              <FormItem className="flex-col items-stretch gap-1.5 space-y-0 sm:flex-row sm:items-center sm:gap-4">
                 <InsetLabel asChild>
                   <FormLabel>
                     <Package className="text-muted-foreground h-4 w-4" />
@@ -81,7 +82,7 @@ export function AppBasicsSection({ lens, mode }: AppBasicsSectionProps) {
                   <FormControl>
                     <InsetInput
                       placeholder="nginx:latest or registry.example.com/my-app:v1.0.0"
-                      className="text-base"
+                      className="text-left text-base sm:text-right sm:text-base"
                       {...field}
                     />
                   </FormControl>

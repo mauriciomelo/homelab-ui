@@ -81,18 +81,18 @@ export function AuthClientCard({
           <CollapsibleTrigger asChild>
             <button
               type="button"
-              className="flex flex-1 cursor-pointer items-center gap-2 text-left outline-none"
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left outline-none"
             >
               <ChevronRight
                 className={cn(
-                  'h-4 w-4 transition-transform text-muted-foreground',
+                  'h-4 w-4 shrink-0 transition-transform text-muted-foreground',
                   isOpen && 'rotate-90',
                 )}
               />
-              <Shield className="text-muted-foreground h-4 w-4" />
+              <Shield className="text-muted-foreground h-4 w-4 shrink-0" />
               <span
                 id={`auth-client-title-${index}`}
-                className="text-sm font-medium"
+                className="min-w-0 truncate text-sm font-medium"
               >
                 Auth Client
                 {resource.metadata.name && (
@@ -121,7 +121,7 @@ export function AuthClientCard({
             name={nameInterop.name}
             render={({ field }) => (
               <InsetRow asChild>
-                <FormItem className="space-y-0">
+                <FormItem className="flex-col items-stretch gap-1.5 space-y-0 sm:flex-row sm:items-center sm:gap-4">
                   <InsetLabel asChild>
                     <FormLabel>Name</FormLabel>
                   </InsetLabel>
@@ -138,15 +138,15 @@ export function AuthClientCard({
             name={redirectUrisInterop.name}
             render={({ field }) => (
               <InsetRow className="items-start" asChild>
-                <FormItem className="space-y-0">
-                  <InsetLabel className="pt-2" asChild>
+                <FormItem className="flex-col items-stretch gap-1.5 space-y-0 sm:flex-row sm:items-start sm:gap-4">
+                  <InsetLabel className="pt-0 sm:pt-2" asChild>
                     <FormLabel>Redirect URIs</FormLabel>
                   </InsetLabel>
                   <div className="flex-1 space-y-1">
                     <FormControl>
                       <Textarea
                         {...field}
-                        className="min-h-[88px] resize-y border-0 bg-transparent px-2 rounded-md transition-colors hover:bg-muted/50 shadow-none focus-visible:ring-0 text-sm"
+                        className="min-h-[88px] resize-y border-0 bg-transparent px-2 rounded-md transition-colors hover:bg-muted/50 shadow-none focus-visible:ring-0 text-base sm:text-sm"
                         value={redirectUrisInput}
                         aria-invalid={!!redirectErrorMessage}
                         onChange={(event) => {
@@ -181,15 +181,15 @@ export function AuthClientCard({
             name={postLogoutUrisInterop.name}
             render={({ field }) => (
               <InsetRow className="items-start" asChild>
-                <FormItem className="space-y-0">
-                  <InsetLabel className="pt-2" asChild>
+                <FormItem className="flex-col items-stretch gap-1.5 space-y-0 sm:flex-row sm:items-start sm:gap-4">
+                  <InsetLabel className="pt-0 sm:pt-2" asChild>
                     <FormLabel>Post-logout URIs</FormLabel>
                   </InsetLabel>
                   <div className="flex-1 space-y-1">
                     <FormControl>
                       <Textarea
                         {...field}
-                        className="min-h-[88px] resize-y border-0 bg-transparent px-2 rounded-md transition-colors hover:bg-muted/50 shadow-none focus-visible:ring-0 text-sm"
+                        className="min-h-[88px] resize-y border-0 bg-transparent px-2 rounded-md transition-colors hover:bg-muted/50 shadow-none focus-visible:ring-0 text-base sm:text-sm"
                         value={postLogoutUrisInput}
                         aria-invalid={!!postLogoutErrorMessage}
                         onChange={(event) => {
