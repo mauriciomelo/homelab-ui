@@ -139,12 +139,7 @@ function SidebarButton({
   return (
     <SidebarMenuItem>
       {isMobile ? (
-        <SidebarMenuButton
-          asChild
-          isActive={isActive}
-          tooltip={title}
-          size="lg"
-        >
+        <SidebarMenuButton asChild isActive={isActive} size="lg">
           {link}
         </SidebarMenuButton>
       ) : (

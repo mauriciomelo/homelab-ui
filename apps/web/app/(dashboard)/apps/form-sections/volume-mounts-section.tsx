@@ -97,6 +97,7 @@ export function VolumeMountsSection({
                           <FormControl>
                             <InsetInput
                               placeholder="/data"
+                              aria-label="Mount Path"
                               className={cn(fieldClassName, 'text-left')}
                               {...field}
                             />
@@ -157,7 +158,8 @@ export function VolumeMountsSection({
                       variant="ghost"
                       size="icon"
                       onClick={() => onRemove(index)}
-                      className="col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground opacity-100 transition-opacity sm:order-last sm:opacity-0 sm:group-hover:opacity-100"
+                      aria-label="Remove Volume Mount"
+                      className="col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground opacity-100 transition-opacity focus-visible:opacity-100 [@media(hover:hover)]:sm:opacity-0 [@media(hover:hover)]:sm:group-hover:opacity-100"
                     >
                       <Trash2 className="h-4 w-4" />
                     </Button>

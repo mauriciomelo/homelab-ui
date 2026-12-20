@@ -14,7 +14,6 @@ import { Route as appsRouteDefinition } from '@/routes/apps';
 import { hideCursor } from './Cursor';
 import {
   orpcEventStreamResponse,
-  orpcJsonResponse,
   renderWithProviders,
   test,
   userEvent,
@@ -211,9 +210,6 @@ test('opens and scrolls an app edit sheet from the Apps route on mobile', async 
     http.post('*/api/app/rpc/apps/watchApps', () =>
       orpcEventStreamResponse([apps]),
     ),
-    http.post('*/api/app/rpc/apps/getEnvVariableValue', () =>
-      orpcJsonResponse({ value: 'https://openwebui.home.example.com' }),
-    ),
     http.get('https://cdn.simpleicons.org/:name', () => HttpResponse.error()),
     http.get('https://github.com/mauriciomelo.png', () => HttpResponse.error()),
   );
@@ -223,6 +219,9 @@ test('opens and scrolls an app edit sheet from the Apps route on mobile', async 
   await expect
     .poll(() => page.getByRole('row').elements().length)
     .toBe(apps.length + 1);
+  await expect
+    .poll(() => Array.from(document.images).every((image) => image.complete))
+    .toBe(true);
   await document.fonts.ready;
 
   const user = userEvent.setup();
@@ -235,14 +234,17 @@ test('opens and scrolls an app edit sheet from the Apps route on mobile', async 
     .toBeVisible();
 
   const dialogEl = dialog.element();
-  expect(dialogEl.scrollWidth).toBeLessThanOrEqual(dialogEl.clientWidth);
-
   const scrollContainer = page
     .getByTestId('app-form-scroll-container')
     .element();
+  expect(dialogEl.scrollWidth).toBeLessThanOrEqual(dialogEl.clientWidth);
+  expect(scrollContainer.scrollWidth).toBeLessThanOrEqual(
+    scrollContainer.clientWidth,
+  );
   expect(scrollContainer.scrollHeight).toBeGreaterThan(
     scrollContainer.clientHeight,
   );
+  expect(dialogEl.contains(document.activeElement)).toBe(true);
 
   hideCursor();
   await expect(page).toMatchScreenshot('apps-galaxy-s25-ultra-app-form-open.png', {

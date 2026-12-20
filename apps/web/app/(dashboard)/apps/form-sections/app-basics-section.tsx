@@ -82,7 +82,7 @@ export function AppBasicsSection({ lens, mode }: AppBasicsSectionProps) {
                   <FormControl>
                     <InsetInput
                       placeholder="nginx:latest or registry.example.com/my-app:v1.0.0"
-                      className="text-left text-base sm:text-right"
+                      className="text-left text-base sm:text-right sm:text-base"
                       {...field}
                     />
                   </FormControl>

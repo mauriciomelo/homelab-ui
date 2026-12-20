@@ -133,7 +133,7 @@ export function ResourceField({
               disabled={disabled}
               required={required}
               aria-invalid={!!error}
-              className="flex-1 border-0 bg-transparent shadow-none focus-visible:ring-0 focus-visible:ring-offset-0 px-0 text-right"
+              className="flex-1 border-0 bg-transparent shadow-none focus-visible:ring-0 focus-visible:ring-offset-0 px-0 text-left sm:text-right"
               data-testid={dataTestId}
             />
             <div className="bg-border h-4 w-px mx-2" />

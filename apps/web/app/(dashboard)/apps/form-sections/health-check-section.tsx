@@ -74,7 +74,7 @@ export function HealthCheckSection({
               <span className="flex-1">Path</span>
               <span className="w-1/4">Port</span>
             </div>
-            <InsetRow className="grid grid-cols-2 items-start gap-2 sm:flex sm:items-center sm:gap-4">
+            <InsetRow className="grid grid-cols-[minmax(0,6.5rem)_minmax(0,1fr)] items-start gap-2 sm:flex sm:items-center sm:gap-4">
               <div className="text-muted-foreground hidden w-8 items-center justify-center sm:flex">
                 <Activity className="h-4 w-4" />
               </div>
@@ -82,8 +82,11 @@ export function HealthCheckSection({
                 control={typeInterop.control}
                 name={typeInterop.name}
                 render={({ field }) => (
-                  <FormItem className="space-y-1 sm:w-1/4 sm:space-y-0">
-                    <span className="text-muted-foreground block px-2 text-xs font-medium sm:hidden">
+                  <FormItem className="min-w-0 space-y-1 sm:w-1/4 sm:space-y-0">
+                    <span
+                      aria-hidden="true"
+                      className="text-muted-foreground block px-2 text-xs font-medium sm:hidden"
+                    >
                       Type
                     </span>
                     <div className="flex-1 space-y-0">
@@ -112,8 +115,11 @@ export function HealthCheckSection({
                 control={pathInterop.control}
                 name={pathInterop.name}
                 render={({ field }) => (
-                  <FormItem className="col-span-2 order-last space-y-1 sm:order-none sm:col-span-1 sm:flex-1 sm:space-y-0">
-                    <span className="text-muted-foreground block px-2 text-xs font-medium sm:hidden">
+                  <FormItem className="min-w-0 space-y-1 sm:flex-1 sm:space-y-0">
+                    <span
+                      aria-hidden="true"
+                      className="text-muted-foreground block px-2 text-xs font-medium sm:hidden"
+                    >
                       Path
                     </span>
                     <FormControl>
@@ -133,11 +139,14 @@ export function HealthCheckSection({
                 control={portInterop.control}
                 name={portInterop.name}
                 render={({ field }) => (
-                  <FormItem className="space-y-1 sm:w-1/4 sm:space-y-0">
-                    <span className="text-muted-foreground block px-2 text-xs font-medium sm:hidden">
+                  <FormItem className="col-span-2 min-w-0 space-y-1 sm:col-span-1 sm:w-1/4 sm:space-y-0">
+                    <span
+                      aria-hidden="true"
+                      className="text-muted-foreground block px-2 text-xs font-medium sm:hidden"
+                    >
                       Port
                     </span>
-                    <div className="flex-1 space-y-0">
+                    <div className="min-w-0 flex-1 space-y-0">
                       <Select
                         onValueChange={field.onChange}
                         value={field.value}
@@ -145,7 +154,7 @@ export function HealthCheckSection({
                         <FormControl>
                           <SelectTrigger
                             aria-label="Port"
-                            className="hover:bg-muted/50 flex h-auto w-full gap-2 rounded-md border-0 bg-transparent px-2 py-1 text-left shadow-none transition-colors focus:ring-0 [&_[data-slot=select-value]]:line-clamp-none"
+                            className="hover:bg-muted/50 flex h-auto w-full min-w-0 gap-2 overflow-hidden rounded-md border-0 bg-transparent px-2 py-1 text-left shadow-none transition-colors focus:ring-0 sm:[&_[data-slot=select-value]]:line-clamp-none"
                           >
                             <SelectValue placeholder="Select a port" />
                           </SelectTrigger>

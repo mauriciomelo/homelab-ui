@@ -762,7 +762,7 @@ function EnvVariableRow({
         size="icon"
         onClick={() => onRemove(index)}
         aria-label={varName ? `Remove variable ${varName}` : 'Remove variable'}
-        className="text-muted-foreground col-start-2 row-start-1 h-8 w-8 shrink-0 sm:order-last"
+        className="text-muted-foreground col-start-2 row-start-1 h-8 w-8 shrink-0"
       >
         <Trash2 className="h-4 w-4" />
       </Button>

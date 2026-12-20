@@ -41,12 +41,15 @@ export function AppFormSheet(props: AppFormSheetProps) {
           if (
             session?.mode === 'edit' &&
             typeof window !== 'undefined' &&
-            window.matchMedia('(max-width: 639px)').matches
+            window.matchMedia('(width < 40rem)').matches
           ) {
             event.preventDefault();
+            if (event.currentTarget instanceof HTMLElement) {
+              event.currentTarget.focus({ preventScroll: true });
+            }
           }
         }}
-        className="bg-muted w-full max-w-full gap-0 sm:w-[680px] sm:max-w-[680px] sm:gap-4"
+        className="bg-muted w-full max-w-full gap-0 focus:outline-none sm:max-w-[680px] sm:gap-4"
       >
         {props.open && session ? (
           <AppFormSheetBody
@@ -107,7 +110,7 @@ function AppFormSheetBody({
                 variant="ghost"
                 size="icon"
                 aria-label="Close"
-                className="text-muted-foreground -mt-1 -mr-2 h-8 w-8 shrink-0 sm:hidden"
+                className="text-muted-foreground -mt-1 -mr-2 shrink-0 sm:hidden"
               >
                 <X className="h-4 w-4" />
               </Button>

@@ -74,8 +74,10 @@ test('renders desktop navigation expanded, collapsed, and expanded again', async
   await document.fonts.ready;
 
   const user = userEvent.setup();
-  // The original toggle is unlabeled; shadcn labels it "Toggle Sidebar".
-  const toggle = page.getByRole('button', { name: /^(Toggle Sidebar)?$/ });
+  const toggle = page.getByRole('button', {
+    name: 'Toggle Sidebar',
+    exact: true,
+  });
   await expect.element(toggle).toBeVisible();
   const screenshotOptions = {
     fullPage: false,

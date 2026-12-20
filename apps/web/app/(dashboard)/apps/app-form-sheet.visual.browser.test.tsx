@@ -3,6 +3,7 @@ import { http } from 'msw';
 import { page } from 'vitest/browser';
 import { produce } from 'immer';
 import { AppFormSheet } from './app-form-sheet';
+import { hideCursor } from './Cursor';
 import {
   orpcJsonResponse,
   renderWithProviders,
@@ -291,8 +292,16 @@ describe('app-form-sheet visual', () => {
       .toBeInTheDocument();
 
     const dialog = page.getByRole('dialog').element();
+    const scrollContainer = page
+      .getByTestId('app-form-scroll-container')
+      .element();
     expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth);
+    expect(scrollContainer.scrollWidth).toBeLessThanOrEqual(
+      scrollContainer.clientWidth,
+    );
+    expect(dialog.contains(document.activeElement)).toBe(true);
 
+    hideCursor();
     await expect(page.getByRole('dialog')).toMatchScreenshot();
   });
 });

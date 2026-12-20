@@ -170,7 +170,7 @@ export function PortsSection({
                   size="icon"
                   onClick={() => onRemove(index)}
                   disabled={fields.length === 1}
-                  className="text-muted-foreground h-8 w-8 shrink-0 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100"
+                  className="text-muted-foreground h-8 w-8 shrink-0 opacity-100 transition-opacity focus-visible:opacity-100 [@media(hover:hover)]:sm:opacity-0 [@media(hover:hover)]:sm:group-hover:opacity-100"
                   aria-label="Remove Port"
                   data-testid={`remove-port-${index}`}
                 >
