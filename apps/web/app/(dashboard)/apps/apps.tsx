@@ -23,7 +23,7 @@ import { Status } from '@/components/ui/status';
 import { PageContent } from '@/components/page-content';
 import { AppIcon, appStatusProps } from '@/components/app-icon';
 import { Button } from '@/components/ui/button';
-import { Plus } from 'lucide-react';
+import { LockKeyhole, Plus } from 'lucide-react';
 import {
   AppFormSheet,
   type AppFormSheetSession,
@@ -111,11 +111,20 @@ export function Apps() {
                 >
                   <div className="flex min-h-9 items-center">
                     {app.app.metadata.name}
+                    {app.app.spec.ingress.authentication?.enabled && (
+                      <LockKeyhole
+                        className="text-muted-foreground ml-2 size-3.5"
+                        aria-label="Shared login requested"
+                        role="img"
+                      />
+                    )}
                   </div>
                 </TableCell>
 
                 <TableCell className="font-medium">
-                  {app.status.phase}
+                  {app.status.conditions.find(
+                    (condition) => condition.type === 'Reconciled' && condition.status === 'False',
+                  )?.message ?? app.status.phase}
                 </TableCell>
               </TableRow>
             ))}

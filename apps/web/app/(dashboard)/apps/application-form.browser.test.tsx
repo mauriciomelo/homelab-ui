@@ -11,6 +11,7 @@ import {
   baseApp,
   baseAppBundle,
   baseAppManifest,
+  storedVariable,
   basePersistentVolumeClaim,
 } from '@/test-utils/fixtures';
 import { produce } from 'immer';
@@ -128,6 +129,93 @@ describe('Apps Page', () => {
 });
 
 describe('ApplicationForm', () => {
+  test('shows a failed policy update and saves disabled login without any exceptions', async ({ worker }) => {
+    const user = userEvent.setup();
+    let saved: AppBundleSchema | undefined;
+    const app = produce(baseApp, (draft) => {
+      draft.app.spec.ingress.authentication = {
+        enabled: true,
+        exceptions: [{ method: 'GET', path: '/legacy' }],
+      };
+      draft.status.conditions = [{
+        type: 'Reconciled', status: 'False', message: 'Could not apply configuration. Retrying.',
+      }];
+    });
+    worker.use(
+      http.post('*/api/app/rpc/apps/watchApps', () => orpcEventStreamResponse([[app]])),
+      http.post('*/api/app/rpc/apps/update', async ({ request }) => {
+        saved = appBundleSchema.parse(await readOrpcInput(request));
+        return orpcJsonResponse({ success: true });
+      }),
+    );
+    await renderWithProviders(<Apps />);
+    await expect.element(page.getByText(/Could not apply configuration/)).toBeVisible();
+    await user.click(page.getByText('my-app'));
+    await user.click(page.getByRole('switch', { name: 'Require authentication' }));
+    await user.click(page.getByRole('button', { name: 'Update' }));
+    await expect.poll(() => saved?.app.spec.ingress.authentication).toEqual({ enabled: false });
+  });
+
+  test('edits shared login and exact exceptions from the app sheet', async ({
+    worker,
+  }) => {
+    const user = userEvent.setup();
+    let saved: AppBundleSchema | undefined;
+    const app = produce(baseApp, (draft) => {
+      draft.app.spec.ingress.authentication = {
+        enabled: true,
+        exceptions: [{ method: 'GET', path: '/legacy' }],
+      };
+    });
+    worker.use(
+      http.post('*/api/app/rpc/apps/watchApps', () =>
+        orpcEventStreamResponse([[app]]),
+      ),
+      http.post('*/api/app/rpc/apps/update', async ({ request }) => {
+        saved = appBundleSchema.parse(await readOrpcInput(request));
+        return orpcJsonResponse({ success: true });
+      }),
+    );
+    await renderWithProviders(<Apps />);
+    await expect
+      .element(page.getByRole('img', { name: 'Shared login requested' }))
+      .toBeInTheDocument();
+    await user.click(page.getByText('my-app'));
+    const toggle = page.getByRole('switch', { name: 'Require authentication' });
+    await expect.element(toggle).toBeChecked();
+    await user.click(page.getByText('Authentication exceptions (1)'));
+    await expect
+      .element(page.getByRole('textbox', { name: 'Exact path 1' }))
+      .toHaveValue('/legacy');
+    await user.click(toggle);
+    await expect
+      .element(page.getByText(/Authentication exceptions/))
+      .not.toBeInTheDocument();
+    await user.click(toggle);
+    await user.click(page.getByText('Authentication exceptions (1)'));
+    await expect.element(page.getByRole('textbox', { name: 'Exact path 1' })).toHaveValue('/legacy');
+    await user.click(page.getByRole('button', { name: 'Remove exception 1' }));
+    await user.click(page.getByRole('button', { name: 'Add exception' }));
+    const path = page.getByRole('textbox', { name: 'Exact path 1' });
+    await user.fill(path, '/hooks/*');
+    await user.click(page.getByText('Authentication exceptions (1)'));
+    await user.click(page.getByRole('button', { name: 'Update' }));
+    await expect.element(page.getByText(/Enter an exact path/)).toBeVisible();
+    await user.fill(path, '/hooks/events');
+    await user.click(page.getByRole('button', { name: 'Add exception' }));
+    await user.fill(page.getByRole('textbox', { name: 'Exact path 2' }), '/hooks/events');
+    await user.click(page.getByRole('button', { name: 'Update' }));
+    await expect.element(page.getByText('Duplicate method and path')).toBeVisible();
+    await user.click(page.getByRole('button', { name: 'Remove exception 2' }));
+    await user.click(page.getByRole('button', { name: 'Update' }));
+    await expect
+      .poll(() => saved?.app.spec.ingress.authentication)
+      .toEqual({
+        enabled: true,
+        exceptions: [{ path: '/hooks/events', method: 'POST' }],
+      });
+  });
+
   test('displays validation error when CPU is 0', async ({ worker }) => {
     const user = userEvent.setup();
     worker.use(
@@ -214,23 +302,13 @@ describe('ApplicationForm', () => {
               },
             },
           },
-          { name: 'OAUTH_PROVIDER_NAME', value: 'tesselar' },
-          {
-            name: 'OPENID_PROVIDER_URL',
-            value:
-              'https://zitadel.home.example.com/.well-known/openid-configuration',
-          },
-          {
-            name: 'OPENID_REDIRECT_URI',
-            value: 'https://openwebui.home.example.com/oauth/oidc/callback',
-          },
-          {
-            name: 'WEBUI_URL',
-            value: 'https://openwebui.home.example.com',
-          },
-          { name: 'ENABLE_OAUTH_SIGNUP', value: 'true' },
-          { name: 'ENABLE_LOGIN_FORM', value: 'false' },
-          { name: 'OAUTH_MERGE_ACCOUNTS_BY_EMAIL', value: 'true' },
+          storedVariable('openwebui', 'OAUTH_PROVIDER_NAME'),
+          storedVariable('openwebui', 'OPENID_PROVIDER_URL'),
+          storedVariable('openwebui', 'OPENID_REDIRECT_URI'),
+          storedVariable('openwebui', 'WEBUI_URL'),
+          storedVariable('openwebui', 'ENABLE_OAUTH_SIGNUP'),
+          storedVariable('openwebui', 'ENABLE_LOGIN_FORM'),
+          storedVariable('openwebui', 'OAUTH_MERGE_ACCOUNTS_BY_EMAIL'),
         ];
         app.app.spec.resources.limits = resourceLimitPreset.small.limits;
         app.app.spec.ingress = { port: { name: 'web' } };
@@ -291,7 +369,7 @@ describe('ApplicationForm', () => {
         'nginx:latest or registry.example.com/my-app:v1.0.0',
       );
       const envNameInputs = page.getByPlaceholder('VARIABLE_NAME');
-      const envValueInputs = page.getByPlaceholder('value');
+      const envValueInputs = page.getByLabelText(/^Value for /);
 
       await expect.element(nameInput).toHaveValue('openwebui');
       await expect
@@ -306,9 +384,7 @@ describe('ApplicationForm', () => {
         .element(envNameInputs.nth(1))
         .toHaveValue('OAUTH_CLIENT_SECRET');
       await expect.element(envNameInputs.nth(5)).toHaveValue('WEBUI_URL');
-      await expect
-        .element(envValueInputs.nth(3))
-        .toHaveValue('https://openwebui.home.example.com');
+      await expect.element(envValueInputs.nth(3)).toHaveValue('');
       await expect
         .poll(() => page.getByText('Client ID').elements().length)
         .toBeGreaterThan(0);
@@ -783,7 +859,7 @@ describe('ApplicationForm', () => {
             produce(baseApp, (app) => {
               app.app.metadata.name = 'test-app';
               app.app.spec.image = 'nginx:latest';
-              app.app.spec.envVariables = [{ name: 'VAR1', value: 'value1' }];
+              app.app.spec.envVariables = [storedVariable('test-app', 'VAR1')];
             }),
           ] }]);
         }),
@@ -812,7 +888,7 @@ describe('ApplicationForm', () => {
               app.app.metadata.name = 'test-app';
               app.app.spec.image = 'nginx:latest';
               app.app.spec.envVariables = [
-                { name: 'OLD_VAR', value: 'old_value' },
+                storedVariable('test-app', 'OLD_VAR'),
               ];
               app.app.spec.ingress = { port: { name: 'http' } };
             }),
@@ -836,7 +912,7 @@ describe('ApplicationForm', () => {
         'nginx:latest or registry.example.com/my-app:v1.0.0',
       );
       const nameInput = page.getByPlaceholder('VARIABLE_NAME');
-      const valueInput = page.getByPlaceholder('value');
+      const valueInput = page.getByLabelText('Value for NEW_VAR');
 
       await expect
         .element(page.getByRole('button', { name: /Web Port/ }).nth(0))
@@ -895,7 +971,7 @@ describe('ApplicationForm', () => {
           },
         ];
         app.app.spec.envVariables = [
-          { name: 'OAUTH_CLIENT_SECRET', value: 'placeholder' },
+          storedVariable('auth-secret-app', 'OAUTH_CLIENT_SECRET'),
         ];
         app.app.spec.ingress = { port: { name: 'http' } };
       });
@@ -1198,7 +1274,6 @@ describe('ApplicationForm', () => {
             produce(baseApp, (app) => {
               app.app.metadata.name = 'locked-app';
               app.app.spec.image = 'nginx:latest';
-              app.app.spec.envVariables = [{ name: 'VAR', value: 'val' }];
             }),
           ] }]);
         }),
@@ -1224,9 +1299,9 @@ describe('ApplicationForm', () => {
               app.app.metadata.name = 'test-app';
               app.app.spec.image = 'nginx:latest';
               app.app.spec.envVariables = [
-                { name: 'VAR1', value: 'value1' },
-                { name: 'VAR2', value: 'value2' },
-                { name: 'VAR3', value: 'value3' },
+                storedVariable('test-app', 'VAR1'),
+                storedVariable('test-app', 'VAR2'),
+                storedVariable('test-app', 'VAR3'),
               ];
             }),
           ] }]);
@@ -1239,17 +1314,17 @@ describe('ApplicationForm', () => {
       await user.click(page.getByText('test-app'));
 
       const nameInputs = page.getByPlaceholder('VARIABLE_NAME').elements();
-      const valueInputs = page.getByPlaceholder('value').elements();
+      const valueInputs = page.getByLabelText(/^Value for VAR/).elements();
 
       await expect.poll(() => nameInputs.length).toBe(3);
       await expect.poll(() => valueInputs.length).toBe(3);
 
       await expect.element(nameInputs[0]).toHaveValue('VAR1');
-      await expect.element(valueInputs[0]).toHaveValue('value1');
+      await expect.element(valueInputs[0]).toHaveValue('');
       await expect.element(nameInputs[1]).toHaveValue('VAR2');
-      await expect.element(valueInputs[1]).toHaveValue('value2');
+      await expect.element(valueInputs[1]).toHaveValue('');
       await expect.element(nameInputs[2]).toHaveValue('VAR3');
-      await expect.element(valueInputs[2]).toHaveValue('value3');
+      await expect.element(valueInputs[2]).toHaveValue('');
     });
 
     test('displays validation error when port names are not unique', async ({
@@ -1640,5 +1715,340 @@ describe('cluster app editing', () => {
     await expect.poll(() => submitted?.app.spec.image).toBe('podinfo:updated');
     expect(submitted?.clusterResourceVersion).toBe('7');
     await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('secret-by-default environment variables', () => {
+  test('masks stored env variables by default, reveals/copies on demand, and supports reveal all', async ({
+    worker,
+  }) => {
+    const singleCalls: unknown[] = [];
+    const allCalls: unknown[] = [];
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      'clipboard',
+    );
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    try {
+      const app = produce(baseApp, (draft) => {
+        draft.app.metadata.name = 'fit-dev';
+        draft.clusterResourceVersion = '11';
+        draft.envSecretResourceVersion = '22';
+        draft.app.spec.envVariables = [
+          {
+            name: 'HEALTH_WEBHOOK_TOKEN',
+            valueFrom: {
+              secretKeyRef: {
+                name: 'fit-dev-env',
+                key: 'HEALTH_WEBHOOK_TOKEN',
+              },
+            },
+          },
+          {
+            name: 'TZ',
+            valueFrom: {
+              secretKeyRef: {
+                name: 'fit-dev-env',
+                key: 'TZ',
+              },
+            },
+          },
+        ];
+      });
+
+      worker.use(
+        http.post('*/api/app/rpc/apps/watchApps', () =>
+          orpcEventStreamResponse([[app]]),
+        ),
+        http.post(
+          '*/api/app/rpc/apps/getEnvVariableValue',
+          async ({ request }) => {
+            const input = await readOrpcInput(request);
+            singleCalls.push(input);
+            return orpcJsonResponse({ value: 'live-webhook-token' });
+          },
+        ),
+        http.post(
+          '*/api/app/rpc/apps/getEnvVariableValues',
+          async ({ request }) => {
+            allCalls.push(await readOrpcInput(request));
+            return orpcJsonResponse({
+              values: {
+                HEALTH_WEBHOOK_TOKEN: 'live-webhook-token',
+                TZ: 'America/Recife',
+              },
+            });
+          },
+        ),
+      );
+
+      const user = userEvent.setup();
+      await renderWithProviders(<Apps />);
+      await user.click(page.getByText('fit-dev', { exact: true }));
+
+      const tokenInput = page.getByLabelText('Value for HEALTH_WEBHOOK_TOKEN');
+      const tzInput = page.getByLabelText('Value for TZ');
+      await expect.element(tokenInput).toHaveAttribute('type', 'password');
+      await expect.element(tokenInput).toHaveValue('');
+      expect(singleCalls).toHaveLength(0);
+      expect(allCalls).toHaveLength(0);
+
+      await user.click(
+        page.getByRole('button', {
+          name: 'Copy value for HEALTH_WEBHOOK_TOKEN',
+        }),
+      );
+      await expect
+        .poll(() => writeText)
+        .toHaveBeenCalledWith('live-webhook-token');
+      expect(singleCalls).toEqual([
+        { appName: 'fit-dev', key: 'HEALTH_WEBHOOK_TOKEN' },
+      ]);
+
+      await user.click(
+        page.getByRole('button', {
+          name: 'Reveal value for HEALTH_WEBHOOK_TOKEN',
+        }),
+      );
+      await expect.element(tokenInput).toHaveAttribute('type', 'text');
+      await expect.element(tokenInput).toHaveValue('live-webhook-token');
+
+      await user.click(
+        page.getByRole('button', {
+          name: 'Hide value for HEALTH_WEBHOOK_TOKEN',
+        }),
+      );
+      await expect.element(tokenInput).toHaveAttribute('type', 'password');
+      await expect.element(tokenInput).toHaveValue('');
+
+      await user.click(page.getByRole('button', { name: 'Reveal all' }));
+      await expect.element(tokenInput).toHaveValue('live-webhook-token');
+      await expect.element(tzInput).toHaveValue('America/Recife');
+      expect(allCalls).toEqual([{ appName: 'fit-dev' }]);
+
+      // Hiding a single row while Reveal all is active works independently
+      await user.click(page.getByRole('button', { name: 'Hide value for TZ' }));
+      await expect.element(tzInput).toHaveAttribute('type', 'password');
+      await expect.element(tokenInput).toHaveAttribute('type', 'text');
+
+      await user.click(page.getByRole('button', { name: 'Hide all' }));
+      await expect.element(tokenInput).toHaveAttribute('type', 'password');
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      }
+    }
+  });
+
+  test('reverts clearing an edited stored env var back to the stored secret ref and ignores stale in-flight reveals', async ({
+    worker,
+  }) => {
+    let submitted: AppBundleSchema | undefined;
+    let resolveReveal: ((value: Response) => void) | undefined;
+
+    const app = produce(baseApp, (draft) => {
+      draft.app.metadata.name = 'fit-dev';
+      draft.clusterResourceVersion = '11';
+      draft.envSecretResourceVersion = '22';
+      draft.app.spec.envVariables = [
+        {
+          name: 'HEALTH_WEBHOOK_TOKEN',
+          valueFrom: {
+            secretKeyRef: {
+              name: 'fit-dev-env',
+              key: 'HEALTH_WEBHOOK_TOKEN',
+            },
+          },
+        },
+      ];
+    });
+
+    worker.use(
+      http.post('*/api/app/rpc/apps/watchApps', () =>
+        orpcEventStreamResponse([[app]]),
+      ),
+      http.post('*/api/app/rpc/apps/getEnvVariableValue', () => {
+        return new Promise<Response>((resolve) => {
+          resolveReveal = resolve;
+        });
+      }),
+      http.post('*/api/app/rpc/apps/update', async ({ request }) => {
+        submitted = appBundleSchema.parse(await readOrpcInput(request));
+        return orpcJsonResponse({ success: true });
+      }),
+    );
+
+    const user = userEvent.setup();
+    await renderWithProviders(<Apps />);
+    await user.click(page.getByText('fit-dev', { exact: true }));
+
+    const tokenInput = page.getByLabelText('Value for HEALTH_WEBHOOK_TOKEN');
+    await user.click(
+      page.getByRole('button', {
+        name: 'Reveal value for HEALTH_WEBHOOK_TOKEN',
+      }),
+    );
+
+    // Start typing while reveal is still in flight
+    await user.fill(tokenInput, 'typed-new-value');
+    resolveReveal?.(orpcJsonResponse({ value: 'stale-cluster-value' }));
+    await expect.element(tokenInput).toHaveValue('typed-new-value');
+    await expect.element(tokenInput).toHaveAttribute('type', 'password');
+
+    // Clearing reverts to the stored secret ref
+    await user.clear(tokenInput);
+    await expect.element(tokenInput).toHaveAttribute('placeholder', '••••••••••••');
+
+    await user.click(page.getByRole('button', { name: 'Update', exact: true }));
+    await expect.poll(() => submitted).toBeDefined();
+    expect(submitted?.app.spec.envVariables).toEqual([
+      {
+        name: 'HEALTH_WEBHOOK_TOKEN',
+        valueFrom: {
+          secretKeyRef: {
+            name: 'fit-dev-env',
+            key: 'HEALTH_WEBHOOK_TOKEN',
+          },
+        },
+      },
+    ]);
+    expect(submitted?.envSecretResourceVersion).toBe('22');
+  });
+
+  test('preserves clusterResourceVersion and envSecretResourceVersion after YAML drop in edit mode', async ({
+    worker,
+  }) => {
+    let submitted: AppBundleSchema | undefined;
+    const app = produce(baseApp, (draft) => {
+      draft.app.metadata.name = 'fit-dev';
+      draft.clusterResourceVersion = '15';
+      draft.envSecretResourceVersion = '28';
+    });
+
+    worker.use(
+      http.post('*/api/app/rpc/apps/watchApps', () =>
+        orpcEventStreamResponse([[app]]),
+      ),
+      http.post('*/api/app/rpc/apps/update', async ({ request }) => {
+        submitted = appBundleSchema.parse(await readOrpcInput(request));
+        return orpcJsonResponse({ success: true });
+      }),
+    );
+
+    const user = userEvent.setup();
+    await renderWithProviders(<Apps />);
+    await user.click(page.getByText('fit-dev', { exact: true }));
+
+    const droppedManifest = produce(baseAppManifest, (draft) => {
+      draft.metadata.name = 'fit-dev';
+      draft.spec.image = 'fit:dropped';
+    });
+    const yamlFile = new File([YAML.stringify(droppedManifest)], 'app.yaml', {
+      type: 'text/yaml',
+    });
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(yamlFile);
+
+    const dropArea = page.getByTestId('app-drop-area').element();
+    dropArea.dispatchEvent(
+      new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }),
+    );
+    await user.click(page.getByRole('button', { name: 'Use values' }));
+    await user.click(page.getByRole('button', { name: 'Update', exact: true }));
+
+    await expect.poll(() => submitted).toBeDefined();
+    expect(submitted?.clusterResourceVersion).toBe('15');
+    expect(submitted?.envSecretResourceVersion).toBe('28');
+    expect(submitted?.app.spec.image).toBe('fit:dropped');
+  });
+
+  test('cancels a pending Reveal all when an individual row is hidden', async ({
+    worker,
+  }) => {
+    let resolveRevealAll: ((value: Response) => void) | undefined;
+    const app = produce(baseApp, (draft) => {
+      draft.app.metadata.name = 'fit-dev';
+      draft.clusterResourceVersion = '11';
+      draft.envSecretResourceVersion = '22';
+      draft.app.spec.envVariables = [
+        {
+          name: 'HEALTH_WEBHOOK_TOKEN',
+          valueFrom: {
+            secretKeyRef: {
+              name: 'fit-dev-env',
+              key: 'HEALTH_WEBHOOK_TOKEN',
+            },
+          },
+        },
+        {
+          name: 'TZ',
+          valueFrom: {
+            secretKeyRef: {
+              name: 'fit-dev-env',
+              key: 'TZ',
+            },
+          },
+        },
+      ];
+    });
+
+    worker.use(
+      http.post('*/api/app/rpc/apps/watchApps', () =>
+        orpcEventStreamResponse([[app]]),
+      ),
+      http.post('*/api/app/rpc/apps/getEnvVariableValue', () =>
+        orpcJsonResponse({ value: 'live-webhook-token' }),
+      ),
+      http.post('*/api/app/rpc/apps/getEnvVariableValues', () => {
+        return new Promise<Response>((resolve) => {
+          resolveRevealAll = resolve;
+        });
+      }),
+    );
+
+    const user = userEvent.setup();
+    await renderWithProviders(<Apps />);
+    await user.click(page.getByText('fit-dev', { exact: true }));
+
+    const tokenInput = page.getByLabelText('Value for HEALTH_WEBHOOK_TOKEN');
+    const tzInput = page.getByLabelText('Value for TZ');
+
+    // Reveal one row first
+    await user.click(
+      page.getByRole('button', {
+        name: 'Reveal value for HEALTH_WEBHOOK_TOKEN',
+      }),
+    );
+    await expect.element(tokenInput).toHaveAttribute('type', 'text');
+    await expect.element(tokenInput).toHaveValue('live-webhook-token');
+
+    // Start Reveal all (deferred), then hide that row before the bulk response resolves
+    await user.click(page.getByRole('button', { name: 'Reveal all' }));
+    await user.click(
+      page.getByRole('button', { name: 'Hide value for HEALTH_WEBHOOK_TOKEN' }),
+    );
+    await expect.element(tokenInput).toHaveAttribute('type', 'password');
+
+    // Resolving the stale bulk request must NOT re-reveal the hidden row
+    resolveRevealAll?.(
+      orpcJsonResponse({
+        values: {
+          HEALTH_WEBHOOK_TOKEN: 'live-webhook-token',
+          TZ: 'America/Recife',
+        },
+      }),
+    );
+    await expect
+      .poll(() =>
+        page.getByRole('button', { name: 'Reveal all' }).element().hasAttribute('disabled'),
+      )
+      .toBe(false);
+    await expect.element(tokenInput).toHaveAttribute('type', 'password');
+    await expect.element(tzInput).toHaveAttribute('type', 'password');
   });
 });

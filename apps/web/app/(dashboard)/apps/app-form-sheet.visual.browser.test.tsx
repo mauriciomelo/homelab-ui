@@ -1,14 +1,81 @@
 import { describe, expect, vi } from 'vitest';
+import { http } from 'msw';
 import { page } from 'vitest/browser';
 import { produce } from 'immer';
 import { AppFormSheet } from './app-form-sheet';
 import {
+  orpcJsonResponse,
   renderWithProviders,
   test,
+  userEvent,
 } from '@/test-utils/browser';
-import { baseApp } from '@/test-utils/fixtures';
+import { baseApp, storedVariable } from '@/test-utils/fixtures';
 
 vi.mock('server-only', () => ({}));
+
+function buildSecretEnvApp() {
+  return produce(baseApp, (app) => {
+    app.app.metadata.name = 'fit';
+    app.clusterResourceVersion = '14';
+    app.envSecretResourceVersion = '9';
+    app.app.spec.image = 'forgejo.home.example.com/mauricio/fit:1582c8a';
+    app.app.spec.ports = [{ name: 'http', containerPort: 3000 }];
+    app.app.spec.ingress = {
+      port: { name: 'http' },
+      authentication: {
+        enabled: true,
+        exceptions: [{ method: 'POST', path: '/api/health-connect/webhook' }],
+      },
+    };
+    app.app.spec.envVariables = [
+      {
+        name: 'HEALTH_WEBHOOK_TOKEN',
+        valueFrom: {
+          secretKeyRef: {
+            name: 'fit-env',
+            key: 'HEALTH_WEBHOOK_TOKEN',
+          },
+        },
+      },
+      {
+        name: 'TZ',
+        valueFrom: {
+          secretKeyRef: {
+            name: 'fit-env',
+            key: 'TZ',
+          },
+        },
+      },
+      {
+        name: 'OAUTH_CLIENT_SECRET',
+        valueFrom: {
+          secretKeyRef: {
+            name: 'fit-auth',
+            key: 'client-secret',
+          },
+        },
+      },
+    ];
+    app.app.spec.resources.limits = { cpu: '500m', memory: '512Mi' };
+    app.app.spec.health = {
+      check: {
+        type: 'httpGet',
+        path: '/api/health',
+        port: 'http',
+      },
+    };
+    app.additionalResources = [
+      {
+        apiVersion: 'tesselar.io/v1',
+        kind: 'AuthClient',
+        metadata: { name: 'fit-auth' },
+        spec: {
+          redirectUris: ['https://fit.home.example.com/callback'],
+        },
+      },
+    ];
+  });
+}
 
 describe('app-form-sheet visual', () => {
   test('renders a full-featured app edit sheet', async () => {
@@ -38,10 +105,7 @@ describe('app-form-sheet visual', () => {
             },
           },
         },
-        {
-          name: 'WEBUI_URL',
-          value: 'https://openwebui.home.example.com',
-        },
+        storedVariable('openwebui', 'WEBUI_URL'),
       ];
       app.app.spec.resources.limits = { cpu: '500m', memory: '512Mi' };
       app.app.spec.ingress = { port: { name: 'web' } };
@@ -113,6 +177,80 @@ describe('app-form-sheet visual', () => {
     await expect
       .poll(() => page.getByText('Additional Resources', { exact: true }))
       .toBeInTheDocument();
+
+    await expect(page.getByRole('dialog')).toMatchScreenshot();
+  });
+
+  test('renders secret-by-default environment variables with auth client link', async () => {
+    const secretEnvApp = buildSecretEnvApp();
+
+    await page.viewport(800, 1800);
+    await renderWithProviders(
+      <AppFormSheet
+        open
+        session={{
+          mode: 'edit',
+          identifier: { appName: secretEnvApp.app.metadata.name },
+          initialData: secretEnvApp,
+        }}
+        onSessionChange={() => {}}
+        onOpenChange={() => {}}
+      />,
+    );
+
+    await expect
+      .poll(() => page.getByText('Environment Variables', { exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .poll(() => page.getByLabelText('Value for HEALTH_WEBHOOK_TOKEN'))
+      .toBeInTheDocument();
+
+    await expect(page.getByRole('dialog')).toMatchScreenshot();
+  });
+
+  test('renders revealed environment variable alongside masked secrets', async ({
+    worker,
+  }) => {
+    const user = userEvent.setup();
+    const secretEnvApp = buildSecretEnvApp();
+
+    worker.use(
+      http.post('*/api/app/rpc/apps/getEnvVariableValue', () =>
+        orpcJsonResponse({ value: 'whsec_example_token_9f2a' }),
+      ),
+    );
+
+    await page.viewport(800, 1800);
+    await renderWithProviders(
+      <AppFormSheet
+        open
+        session={{
+          mode: 'edit',
+          identifier: { appName: secretEnvApp.app.metadata.name },
+          initialData: secretEnvApp,
+        }}
+        onSessionChange={() => {}}
+        onOpenChange={() => {}}
+      />,
+    );
+
+    await expect
+      .poll(() =>
+        page.getByRole('button', {
+          name: 'Reveal value for HEALTH_WEBHOOK_TOKEN',
+        }),
+      )
+      .toBeInTheDocument();
+
+    await user.click(
+      page.getByRole('button', {
+        name: 'Reveal value for HEALTH_WEBHOOK_TOKEN',
+      }),
+    );
+
+    await expect
+      .element(page.getByLabelText('Value for HEALTH_WEBHOOK_TOKEN'))
+      .toHaveValue('whsec_example_token_9f2a');
 
     await expect(page.getByRole('dialog')).toMatchScreenshot();
   });

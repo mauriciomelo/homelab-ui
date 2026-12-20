@@ -71,7 +71,7 @@
           }
         },
         "envVariables": {
-          "description": "Environment variables for the app; can reference AuthClient secrets via valueFrom.secretKeyRef",
+          "description": "Environment variables sourced from app or AuthClient Secrets",
           "type": "array",
           "items": {
             "type": "object",
@@ -80,10 +80,6 @@
                 "description": "Environment variable name",
                 "type": "string",
                 "minLength": 1
-              },
-              "value": {
-                "description": "Environment variable literal value (example: \"https://example.com\")",
-                "type": "string"
               },
               "valueFrom": {
                 "description": "Value sourced from a secret",
@@ -116,7 +112,8 @@
               }
             },
             "required": [
-              "name"
+              "name",
+              "valueFrom"
             ]
           }
         },
@@ -197,6 +194,59 @@
           "description": "Ingress configuration for the app",
           "type": "object",
           "properties": {
+            "authentication": {
+              "description": "Require shared login for this host. Exceptions bypass login and must be protected by the app.",
+              "x-kubernetes-validations": [
+                {
+                  "rule": "self.enabled || !has(self.exceptions) || size(self.exceptions) == 0",
+                  "message": "Exceptions require authentication to be enabled"
+                }
+              ],
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "exceptions": {
+                  "x-kubernetes-list-type": "map",
+                  "x-kubernetes-list-map-keys": [
+                    "method",
+                    "path"
+                  ],
+                  "maxItems": 32,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "method": {
+                        "type": "string",
+                        "enum": [
+                          "GET",
+                          "POST",
+                          "PUT",
+                          "PATCH",
+                          "DELETE",
+                          "HEAD",
+                          "OPTIONS"
+                        ]
+                      },
+                      "path": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "pattern": "^\\/\\.?[A-Za-z0-9_~-][A-Za-z0-9._~-]*(\\/\\.?[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*$"
+                      }
+                    },
+                    "required": [
+                      "method",
+                      "path"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "enabled"
+              ]
+            },
             "port": {
               "description": "Ingress port reference",
               "type": "object",

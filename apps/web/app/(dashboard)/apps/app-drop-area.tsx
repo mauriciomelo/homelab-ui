@@ -7,7 +7,7 @@ import { FileUp } from 'lucide-react';
 import YAML from 'yaml';
 import {
   appBundleSchema,
-  appSchema,
+  appInputSchema,
   type AppBundleSchema,
 } from '@/app/api/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -102,20 +102,35 @@ export const useAppDropArea = ({
 
       const parsed = YAML.parse(content);
       const result = appBundleSchema.safeParse(parsed);
+      const currentClusterResourceVersion = form.getValues(
+        'clusterResourceVersion',
+      );
+      const currentEnvSecretResourceVersion = form.getValues(
+        'envSecretResourceVersion',
+      );
 
       if (result.success) {
-        form.reset(result.data);
+        form.reset({
+          ...result.data,
+          clusterResourceVersion:
+            result.data.clusterResourceVersion ?? currentClusterResourceVersion,
+          envSecretResourceVersion:
+            result.data.envSecretResourceVersion ??
+            currentEnvSecretResourceVersion,
+        });
         setIsConfirmOpen(false);
         setPendingFile(null);
         return;
       }
 
-      const appResult = appSchema.safeParse(parsed);
+      const appResult = appInputSchema.safeParse(parsed);
 
       if (appResult.success) {
         form.reset({
           app: appResult.data,
           additionalResources: [],
+          clusterResourceVersion: currentClusterResourceVersion,
+          envSecretResourceVersion: currentEnvSecretResourceVersion,
         });
         setIsConfirmOpen(false);
         setPendingFile(null);

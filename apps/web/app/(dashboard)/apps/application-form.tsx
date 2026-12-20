@@ -27,6 +27,7 @@ import { ResourceLimitsField } from './form-sections/resource-limits-field';
 import { PersistentVolumeClaimCard } from './persistent-volume-claim-card';
 import { VolumeMountsSection } from './form-sections/volume-mounts-section';
 import { AppBasicsSection } from './form-sections/app-basics-section';
+import { AuthenticationSection } from './form-sections/authentication-section';
 import { PortsSection } from './form-sections/ports-section';
 import { HealthCheckSection } from './form-sections/health-check-section';
 import { EnvironmentVariablesSection } from './form-sections/environment-variables-section';
@@ -133,6 +134,7 @@ export function ApplicationForm(
     name: 'app.spec.volumeMounts',
   });
 
+  const appName = useWatch({ control: form.control, name: 'app.metadata.name' });
   const additionalResources = useWatch({
     control: form.control,
     name: 'additionalResources',
@@ -224,6 +226,8 @@ export function ApplicationForm(
         setValue={form.setValue}
       />
 
+      <AuthenticationSection />
+
       <HealthCheckSection
         healthLens={appSpecLens.focus('health')}
         ports={ports}
@@ -232,6 +236,8 @@ export function ApplicationForm(
       <EnvironmentVariablesSection
         envVariablesLens={appSpecLens.focus('envVariables')}
         additionalResourcesLens={lens.focus('additionalResources')}
+        appName={appName}
+        canRevealRemote={mode === 'edit'}
         fields={fields}
         onAdd={addEnvVariable}
         onRemove={removeEnvVariable}
