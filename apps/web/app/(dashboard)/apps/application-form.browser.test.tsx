@@ -128,6 +128,33 @@ describe('Apps Page', () => {
 });
 
 describe('ApplicationForm', () => {
+  test('shows a failed policy update and saves disabled login without any exceptions', async ({ worker }) => {
+    const user = userEvent.setup();
+    let saved: AppBundleSchema | undefined;
+    const app = produce(baseApp, (draft) => {
+      draft.app.spec.ingress.authentication = {
+        enabled: true,
+        exceptions: [{ method: 'GET', path: '/legacy' }],
+      };
+      draft.status.conditions = [{
+        type: 'Reconciled', status: 'False', message: 'Could not apply configuration. Retrying.',
+      }];
+    });
+    worker.use(
+      http.post('*/api/app/rpc/apps/watchApps', () => orpcEventStreamResponse([[app]])),
+      http.post('*/api/app/rpc/apps/update', async ({ request }) => {
+        saved = appBundleSchema.parse(await readOrpcInput(request));
+        return orpcJsonResponse({ success: true });
+      }),
+    );
+    await renderWithProviders(<Apps />);
+    await expect.element(page.getByText(/Could not apply configuration/)).toBeVisible();
+    await user.click(page.getByText('my-app'));
+    await user.click(page.getByRole('switch', { name: 'Require authentication' }));
+    await user.click(page.getByRole('button', { name: 'Update' }));
+    await expect.poll(() => saved?.app.spec.ingress.authentication).toEqual({ enabled: false });
+  });
+
   test('edits shared login and exact exceptions from the app sheet', async ({
     worker,
   }) => {
@@ -164,13 +191,21 @@ describe('ApplicationForm', () => {
       .element(page.getByText(/Authentication exceptions/))
       .not.toBeInTheDocument();
     await user.click(toggle);
-    await user.click(page.getByText('Authentication exceptions (0)'));
+    await user.click(page.getByText('Authentication exceptions (1)'));
+    await expect.element(page.getByRole('textbox', { name: 'Exact path 1' })).toHaveValue('/legacy');
+    await user.click(page.getByRole('button', { name: 'Remove exception 1' }));
     await user.click(page.getByRole('button', { name: 'Add exception' }));
     const path = page.getByRole('textbox', { name: 'Exact path 1' });
     await user.fill(path, '/hooks/*');
+    await user.click(page.getByText('Authentication exceptions (1)'));
     await user.click(page.getByRole('button', { name: 'Update' }));
     await expect.element(page.getByText(/Enter an exact path/)).toBeVisible();
     await user.fill(path, '/hooks/events');
+    await user.click(page.getByRole('button', { name: 'Add exception' }));
+    await user.fill(page.getByRole('textbox', { name: 'Exact path 2' }), '/hooks/events');
+    await user.click(page.getByRole('button', { name: 'Update' }));
+    await expect.element(page.getByText('Duplicate method and path')).toBeVisible();
+    await user.click(page.getByRole('button', { name: 'Remove exception 2' }));
     await user.click(page.getByRole('button', { name: 'Update' }));
     await expect
       .poll(() => saved?.app.spec.ingress.authentication)

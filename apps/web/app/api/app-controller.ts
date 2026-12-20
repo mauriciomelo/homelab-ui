@@ -1,7 +1,9 @@
 import * as k8s from '@kubernetes/client-node';
+import { ObjectSerializer } from '@kubernetes/client-node/dist/gen/models/ObjectSerializer.js';
 import { V1JSONSchemaProps } from '@kubernetes/client-node';
 import assert from 'assert';
 import isEqual from 'lodash/isEqual';
+import omit from 'lodash/omit';
 import { z } from 'zod';
 
 import { APP_STATUS } from '@/app/constants';
@@ -81,7 +83,14 @@ const crd: k8s.V1CustomResourceDefinition = {
 };
 
 function createOpenApiV3Schema(): V1JSONSchemaProps {
-  return toKubernetesJsonSchema(appCrdSchema);
+  // The generated client uses different property names for wire keys such
+  // as x-kubernetes-validations. Convert the entire schema to its model first.
+  return ObjectSerializer.deserialize(
+    // Kubernetes rejects the JSON Schema dialect declaration on CRD roots.
+    omit(toKubernetesJsonSchema(appCrdSchema), '$schema'),
+    'V1JSONSchemaProps',
+    '',
+  );
 }
 
 function isKubernetesError(err: unknown): err is { code: number } {
@@ -189,7 +198,7 @@ function watchAppResources() {
   watchResource({
     session,
     path: `/apis/${group}/${version}/${plural}`,
-    onEvent: handleAppWatchEvent,
+    onEvent: createAppWatchHandler(session),
   });
 
   watchResource({
@@ -222,38 +231,82 @@ function watchAppResources() {
   };
 }
 
-async function handleAppWatchEvent(type: string, apiObj: WatchedApp) {
-  if (type === 'DELETED' || type === 'BOOKMARK' || !apiObj.metadata.name) {
-    return;
-  }
+function createAppWatchHandler(session: WatchSession) {
+  // Deduplicate status-only events while a generation is queued or backing off.
+  const pending = new Map<string, WatchedApp>();
 
-  const eventLogger = appControllerLogger.child({
-    eventType: type,
-    ...getAppLogContext(apiObj),
-  });
+  return async (type: string, app: WatchedApp) => {
+    const { namespace, name, generation, uid } = app.metadata;
+    if (type === 'BOOKMARK' || !namespace || !name) return;
+    const key = namespace + '/' + name;
+    if (type === 'DELETED' || !shouldReconcileApp(app)) {
+      pending.delete(key);
+      return;
+    }
+    const previous = pending.get(key);
+    if (
+      previous &&
+      previous.metadata.uid === uid &&
+      generation !== undefined &&
+      previous.metadata.generation === generation
+    )
+      return;
+    pending.set(key, app);
 
-  if (!shouldReconcileApp(apiObj)) {
-    eventLogger.debug('Skipping app reconcile because status is current');
-    return;
-  }
-
-  const namespace = apiObj.metadata.namespace;
-  const name = apiObj.metadata.name;
-
-  if (!namespace) {
-    return;
-  }
-
-  await runSerialized(`${namespace}/${name}`, async () => {
-    eventLogger.info('Reconciling app resources');
-    await reconcileApp(apiObj);
-    await reconcileAppStatus({
-      name,
-      namespace,
-      observedGeneration: apiObj.metadata.generation,
-    });
-    eventLogger.info('Reconciled app resources');
-  });
+    const current = () => !session.isStopped() && pending.get(key) === app;
+    const attempt = (delay: number) =>
+      runSerialized(key, async () => {
+        if (!current()) return;
+        try {
+          // A watch may have disconnected while we waited. Never replay a
+          // superseded generation, especially one granting an old exception.
+          if (delay > 0) {
+            const live = await getAppResource(name, namespace);
+            if (!current()) return;
+            if (
+              !live ||
+              live.metadata?.uid !== uid ||
+              live.metadata?.generation !== generation
+            ) {
+              pending.delete(key);
+              return;
+            }
+          }
+          await reconcileApp(app);
+          if (!current()) return;
+          await reconcileAppStatus({
+            name,
+            namespace,
+            observedGeneration: generation,
+            applied: true,
+          });
+          if (current()) pending.delete(key);
+        } catch (error) {
+          if (!current()) return;
+          const retryMs = Math.min(30_000, delay ? delay * 2 : 1000);
+          appControllerLogger.error(
+            { err: error, key, generation, retryMs },
+            'App reconciliation failed',
+          );
+          scheduleWatchRetry(session, () => void attempt(retryMs), retryMs);
+          await reconcileAppStatus({
+            name,
+            namespace,
+            failure: isKubernetesError(error)
+              ? 'Could not apply configuration (Kubernetes ' +
+                error.code +
+                '). Retrying.'
+              : 'Could not apply configuration. Check controller logs. Retrying.',
+          }).catch((err: unknown) => {
+            appControllerLogger.error(
+              { err, key },
+              'Failed to report reconciliation error',
+            );
+          });
+        }
+      });
+    await attempt(0);
+  };
 }
 
 async function handleDeploymentWatchEvent(
@@ -353,7 +406,11 @@ function registerAbortController(
   onRegistered(controller);
 }
 
-function scheduleWatchRetry(session: WatchSession, retry: () => void) {
+function scheduleWatchRetry(
+  session: WatchSession,
+  retry: () => void,
+  delay = RECONNECT_DELAY_MS,
+) {
   if (session.isStopped()) {
     return;
   }
@@ -363,7 +420,7 @@ function scheduleWatchRetry(session: WatchSession, retry: () => void) {
     if (!session.isStopped()) {
       retry();
     }
-  }, RECONNECT_DELAY_MS);
+  }, delay);
   session.retryTimers.add(timer);
 }
 
@@ -497,7 +554,9 @@ async function reconcileApp(apiObj: WatchedApp) {
 
   const { domain, authMiddleware } = await getClusterIngressConfig();
   const { deployment, service, ingress, exceptionRoute } = toManifests(
-    app, domain, authMiddleware,
+    app,
+    domain,
+    authMiddleware,
   );
   const patchedDeployment = applyDeploymentJsonPatches({
     deployment,
@@ -534,7 +593,11 @@ async function reconcileAppStatus({
   name,
   namespace,
   observedGeneration,
+  applied = false,
+  failure,
 }: {
+  applied?: boolean;
+  failure?: string;
   name: string | undefined;
   namespace: string | undefined;
   observedGeneration?: number;
@@ -572,6 +635,22 @@ async function reconcileAppStatus({
         ? currentStatus.data.observedGeneration
         : undefined),
   });
+
+  // Pod and Deployment events must not clear a failed configuration update.
+  if (failure) {
+    nextStatus.conditions.push({
+      type: 'Reconciled',
+      status: 'False',
+      reason: 'ApplyFailed',
+      message: failure,
+    });
+  } else if (!applied && currentStatus.success) {
+    nextStatus.conditions.push(
+      ...currentStatus.data.conditions.filter(
+        (condition) => condition.type === 'Reconciled',
+      ),
+    );
+  }
 
   if (currentStatus.success && isEqual(currentStatus.data, nextStatus)) {
     statusLogger.debug('Skipping status update because status is unchanged');
@@ -714,7 +793,10 @@ async function getClusterIngressConfig() {
 
   appControllerLogger.debug({ domain }, 'Loaded cluster domain');
 
-  return { domain, authMiddleware: configMap.data?.authMiddleware };
+  return {
+    domain,
+    authMiddleware: (configMap.data?.authMiddleware ?? '').trim() || undefined,
+  };
 }
 
 function withControlledMetadata<T extends { metadata: k8s.V1ObjectMeta }>(
@@ -731,7 +813,7 @@ function withControlledMetadata<T extends { metadata: k8s.V1ObjectMeta }>(
       labels: {
         ...resource.metadata.labels,
         'app.kubernetes.io/managed-by': managedByLabel,
-        [appNameLabel]: resource.metadata.name,
+        [appNameLabel]: ownerReferences[0].name,
       },
     },
   };
@@ -891,14 +973,19 @@ async function reconcileExceptions(
   name: string,
   route: AppManifests['exceptionRoute'],
   owners: k8s.V1OwnerReference[],
+  optional = false,
 ) {
   const client = customObjectsApi();
   const key = { ...routeResource, namespace, name: exceptionRouteName(name) };
   const existing: unknown = await client
     .getNamespacedCustomObject(key)
     .catch((err: unknown) => {
-      if (!isKubernetesError(err) || err.code !== 404) throw err;
-      return undefined;
+      if (
+        isKubernetesError(err) &&
+        (err.code === 404 || (optional && err.code === 403))
+      )
+        return undefined;
+      throw err;
     });
   if (existing === undefined) {
     if (route)
@@ -911,18 +998,24 @@ async function reconcileExceptions(
   }
 
   const { metadata } = routeMetadata.parse(existing);
+  const controlled = metadata.ownerReferences?.some(
+    (owner) => owner.controller && owner.uid === owners[0].uid,
+  );
+  if (optional && !controlled) return;
   assert(
-    metadata.ownerReferences?.some(
-      (owner) => owner.controller && owner.uid === owners[0].uid,
-    ),
+    controlled,
     'Refusing to modify an IngressRoute owned by another resource',
   );
   const { uid, resourceVersion } = metadata;
   if (!route) {
-    await client.deleteNamespacedCustomObject({
-      ...key,
-      body: { preconditions: { uid, resourceVersion } },
-    });
+    await client
+      .deleteNamespacedCustomObject({
+        ...key,
+        body: { preconditions: { uid, resourceVersion } },
+      })
+      .catch((error: unknown) => {
+        if (!isKubernetesError(error) || error.code !== 404) throw error;
+      });
     return;
   }
   const desired = withControlledMetadata(route, namespace, owners);
@@ -951,9 +1044,15 @@ async function applyIngress(
       return undefined;
     });
 
-  // Keep the marker until cleanup succeeds. Ordinary apps need no Traefik CRD access.
-  if (!route && current?.metadata?.annotations?.[exceptionMarker] === 'true') {
-    await reconcileExceptions(namespace, name, undefined, owners);
+  // The route can outlive the Ingress and its annotations. Look it up by
+  // name. Only an unmarked public host can tolerate missing Traefik RBAC.
+  const protectedHost =
+    !!metadata.annotations?.[
+      'traefik.ingress.kubernetes.io/router.middlewares'
+    ];
+  if (!protectedHost) {
+    const marked = current?.metadata?.annotations?.[exceptionMarker] === 'true';
+    await reconcileExceptions(namespace, name, undefined, owners, !marked);
   }
   if (current) {
     await client.replaceNamespacedIngress({
@@ -970,15 +1069,7 @@ async function applyIngress(
   } else {
     await client.createNamespacedIngress({ namespace, body: ingress });
   }
-  if (route) await reconcileExceptions(namespace, name, route, owners);
-}
-
-function getAppLogContext(app: WatchedApp) {
-  return {
-    name: app.metadata.name,
-    namespace: app.metadata.namespace,
-    generation: app.metadata.generation,
-  };
+  if (protectedHost) await reconcileExceptions(namespace, name, route, owners);
 }
 
 function getObjectLogContext(resource: k8s.KubernetesObject) {

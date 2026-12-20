@@ -42,6 +42,9 @@ describe('shared login', () => {
     '/api/*',
     '/user/{id}',
     '/a/../b',
+    '/a/./b',
+    '/..',
+    '/.',
     '/a%2fb',
     '/x?q',
     '/x#frag',
@@ -53,6 +56,15 @@ describe('shared login', () => {
         exceptions: [{ method: 'POST', path }],
       }).success,
     ).toBe(false);
+  });
+
+  it('accepts literal discovery endpoints', () => {
+    expect(
+      ingressAuthenticationSchema.safeParse({
+        enabled: true,
+        exceptions: [{ method: 'GET', path: '/.well-known/webfinger' }],
+      }).success,
+    ).toBe(true);
   });
 
   it('rejects disabled, duplicate or missing-method exceptions', () => {

@@ -122,7 +122,9 @@ export function Apps() {
                 </TableCell>
 
                 <TableCell className="font-medium">
-                  {app.status.phase}
+                  {app.status.conditions.find(
+                    (condition) => condition.type === 'Reconciled' && condition.status === 'False',
+                  )?.message ?? app.status.phase}
                 </TableCell>
               </TableRow>
             ))}

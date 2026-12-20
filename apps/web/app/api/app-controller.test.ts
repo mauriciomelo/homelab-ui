@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ObjectSerializer } from '@kubernetes/client-node/dist/gen/models/ObjectSerializer.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as k8s from '@kubernetes/client-node';
 import { produce } from 'immer';
 
@@ -89,8 +90,16 @@ vi.mock('@kubernetes/client-node', async (importOriginal) => {
 });
 
 describe('registerAppController', () => {
+  afterEach(() => {
+    stopAppController();
+    vi.useRealTimers();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCustomObjectsApiClient.deleteNamespacedCustomObject.mockResolvedValue(
+      {},
+    );
 
     mockAppsApiClient.readNamespacedDeployment.mockRejectedValue({ code: 404 });
     mockAppsApiClient.createNamespacedDeployment.mockResolvedValue({});
@@ -104,16 +113,21 @@ describe('registerAppController', () => {
     mockCoreApiClient.createNamespacedService.mockResolvedValue({});
     mockCoreApiClient.replaceNamespacedService.mockResolvedValue({});
 
-    mockCustomObjectsApiClient.getNamespacedCustomObject.mockResolvedValue({
-      ...baseAppManifest,
-      metadata: { name: 'demo-app', namespace: 'demo-app' },
-      status: {
-        phase: 'Running',
-        observedGeneration: 3,
-        placements: [],
-        conditions: [],
+    mockCustomObjectsApiClient.getNamespacedCustomObject.mockImplementation(
+      async ({ plural }) => {
+        if (plural === 'ingressroutes') throw { code: 404 };
+        return {
+          ...baseAppManifest,
+          metadata: { name: 'demo-app', namespace: 'demo-app' },
+          status: {
+            phase: 'Running',
+            observedGeneration: 3,
+            placements: [],
+            conditions: [],
+          },
+        };
       },
-    });
+    );
     mockCustomObjectsApiClient.replaceNamespacedCustomObjectStatus.mockResolvedValue(
       {},
     );
@@ -150,21 +164,57 @@ describe('registerAppController', () => {
     });
   });
 
-  it('updates the App CRD when the status subresource is missing', async () => {
-    mockApiextensionsV1ApiClient.readCustomResourceDefinition.mockResolvedValue({
-      metadata: {
-        name: 'apps.tesselar.io',
-        resourceVersion: '1',
-      },
-      spec: {
-        versions: [
-          {
-            name: 'v1alpha1',
-            schema: { openAPIV3Schema: {} },
-          },
-        ],
+  it('sends Kubernetes exception validation and uniqueness through the generated client', async () => {
+    const api = mockApiextensionsV1ApiClient;
+    api.readCustomResourceDefinition.mockRejectedValueOnce({ code: 404 });
+    await registerAppController();
+    const { body } = api.createCustomResourceDefinition.mock.calls[0][0];
+    const wire = ObjectSerializer.serialize(
+      body,
+      'V1CustomResourceDefinition',
+      '',
+    );
+    const schema = wire.spec.versions[0].schema.openAPIV3Schema;
+    expect(schema.$schema).toBeUndefined();
+    expect(
+      schema.properties.spec.properties.ingress.properties.authentication,
+    ).toMatchObject({
+      'x-kubernetes-validations': [
+        expect.objectContaining({
+          rule: 'self.enabled || !has(self.exceptions) || size(self.exceptions) == 0',
+        }),
+      ],
+      properties: {
+        exceptions: {
+          'x-kubernetes-list-type': 'map',
+          'x-kubernetes-list-map-keys': ['method', 'path'],
+        },
       },
     });
+    api.readCustomResourceDefinition.mockResolvedValueOnce(
+      ObjectSerializer.deserialize(wire, 'V1CustomResourceDefinition', ''),
+    );
+    await registerAppController();
+    expect(api.replaceCustomResourceDefinition).not.toHaveBeenCalled();
+  });
+
+  it('updates the App CRD when the status subresource is missing', async () => {
+    mockApiextensionsV1ApiClient.readCustomResourceDefinition.mockResolvedValue(
+      {
+        metadata: {
+          name: 'apps.tesselar.io',
+          resourceVersion: '1',
+        },
+        spec: {
+          versions: [
+            {
+              name: 'v1alpha1',
+              schema: { openAPIV3Schema: {} },
+            },
+          ],
+        },
+      },
+    );
     await registerAppController();
 
     expect(
@@ -204,6 +254,7 @@ describe('registerAppController', () => {
     expect(route.metadata).toMatchObject({
       name: 'my-app-auth-exceptions',
       namespace: 'my-app',
+      labels: { 'app.kubernetes.io/name': 'my-app' },
       ownerReferences: [
         expect.objectContaining({ uid: 'app-uid', controller: true }),
       ],
@@ -238,8 +289,8 @@ describe('registerAppController', () => {
       }),
     );
     expect(
-      mockNetworkingApiClient.replaceNamespacedIngress.mock.calls.at(-1)?.[0].body
-        .metadata.annotations,
+      mockNetworkingApiClient.replaceNamespacedIngress.mock.calls.at(-1)?.[0]
+        .body.metadata.annotations,
     ).toEqual({});
   });
 
@@ -272,8 +323,152 @@ describe('registerAppController', () => {
       mockNetworkingApiClient.replaceNamespacedIngress,
     ).not.toHaveBeenCalled();
     expect(
-      mockCustomObjectsApiClient.replaceNamespacedCustomObjectStatus,
-    ).not.toHaveBeenCalled();
+      mockCustomObjectsApiClient.replaceNamespacedCustomObjectStatus.mock
+        .calls[0][0].body.status.conditions,
+    ).toContainEqual(
+      expect.objectContaining({ type: 'Reconciled', status: 'False' }),
+    );
+  });
+
+  it.each(['missing', 'unmarked', 'concurrent deletion'])(
+    'revokes exceptions and retains shared login with a %s Ingress or route',
+    async (scenario) => {
+      mockApiextensionsV1ApiClient.readCustomResourceDefinition.mockResolvedValue(
+        {},
+      );
+      await registerAppController();
+      const api = mockCustomObjectsApiClient;
+      if (scenario !== 'missing') {
+        mockNetworkingApiClient.readNamespacedIngress.mockResolvedValue({
+          metadata: { resourceVersion: '5' },
+        });
+      }
+      if (scenario === 'concurrent deletion') {
+        api.deleteNamespacedCustomObject.mockRejectedValueOnce({ code: 404 });
+      }
+      api.getNamespacedCustomObject.mockResolvedValueOnce({
+        metadata: {
+          uid: 'route',
+          resourceVersion: '8',
+          ownerReferences: [{ uid: 'app-uid', controller: true }],
+        },
+      });
+      const app = produce(baseAppManifest, (draft) => {
+        draft.spec.ingress.authentication = { enabled: true };
+      });
+      mockCoreApiClient.readNamespacedConfigMap.mockResolvedValue({
+        data: {
+          domain: 'example.org',
+          authMiddleware: '  system-login@kubernetescrd  ',
+        },
+      });
+      await mockWatch.watch.mock.calls[0][2]('MODIFIED', {
+        ...app,
+        metadata: { name: 'my-app', namespace: 'my-app', uid: 'app-uid' },
+      });
+      const ingress =
+        scenario === 'missing'
+          ? mockNetworkingApiClient.createNamespacedIngress
+          : mockNetworkingApiClient.replaceNamespacedIngress;
+      expect(
+        ingress.mock.calls[0][0].body.metadata.annotations[
+          'traefik.ingress.kubernetes.io/router.middlewares'
+        ],
+      ).toBe('system-login@kubernetescrd');
+      expect(api.deleteNamespacedCustomObject).toHaveBeenCalledOnce();
+      expect(api.deleteNamespacedCustomObject).toHaveBeenCalledBefore(
+        mockAppsApiClient.createNamespacedDeployment,
+      );
+    },
+  );
+
+  it('reports failed route updates, backs off and clears the failure on success', async () => {
+    vi.useFakeTimers();
+    const name = 'a'.repeat(63);
+    const app = produce(baseAppManifest, (draft) => {
+      draft.metadata.name = name;
+      draft.spec.ingress.authentication = {
+        enabled: true,
+        exceptions: [{ method: 'POST', path: '/events' }],
+      };
+    });
+    const live = {
+      ...app,
+      metadata: { name, namespace: name, uid: 'app-uid', generation: 5 },
+    };
+    const api = mockCustomObjectsApiClient;
+    api.getNamespacedCustomObject.mockImplementation(async ({ plural }) => {
+      if (plural === 'ingressroutes') throw { code: 404 };
+      return live;
+    });
+    api.createNamespacedCustomObject
+      .mockRejectedValueOnce({ code: 403 })
+      .mockResolvedValue({});
+    mockApiextensionsV1ApiClient.readCustomResourceDefinition.mockResolvedValue(
+      {},
+    );
+    await registerAppController();
+    const event = mockWatch.watch.mock.calls[0][2];
+    await event('ADDED', live);
+    const failed =
+      api.replaceNamespacedCustomObjectStatus.mock.calls[0][0].body;
+    expect(failed.status.conditions).toContainEqual(
+      expect.objectContaining({
+        type: 'Reconciled',
+        status: 'False',
+        message: expect.stringContaining('403'),
+      }),
+    );
+    expect(mockAppsApiClient.createNamespacedDeployment).not.toHaveBeenCalled();
+    await event('MODIFIED', failed);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(api.createNamespacedCustomObject).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(api.createNamespacedCustomObject).toHaveBeenCalledTimes(2);
+    expect(
+      api.createNamespacedCustomObject.mock.calls[1][0].body.metadata.labels[
+        'app.kubernetes.io/name'
+      ],
+    ).toBe(name);
+    expect(mockAppsApiClient.createNamespacedDeployment).toHaveBeenCalledOnce();
+    expect(
+      api.replaceNamespacedCustomObjectStatus.mock.calls.at(-1)?.[0].body
+        .status,
+    ).toMatchObject({ observedGeneration: 5, conditions: [] });
+  });
+
+  it('does not replay a failed exception after a newer App generation revokes it', async () => {
+    vi.useFakeTimers();
+    mockApiextensionsV1ApiClient.readCustomResourceDefinition.mockResolvedValue(
+      {},
+    );
+    await registerAppController();
+    const api = mockCustomObjectsApiClient;
+    const event = mockWatch.watch.mock.calls[0][2];
+    const metadata = {
+      name: 'my-app',
+      namespace: 'my-app',
+      uid: 'app-uid',
+      generation: 4,
+    };
+    const app = produce(baseAppManifest, (draft) => {
+      draft.spec.ingress.authentication = {
+        enabled: true,
+        exceptions: [{ method: 'POST', path: '/events' }],
+      };
+    });
+    api.createNamespacedCustomObject.mockRejectedValueOnce({ code: 409 });
+    await event('MODIFIED', { ...app, metadata });
+    const newer = produce(app, (draft) => {
+      draft.spec.ingress.authentication = { enabled: true };
+    });
+    await event('MODIFIED', {
+      ...newer,
+      metadata: { ...metadata, generation: 5 },
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(api.createNamespacedCustomObject).toHaveBeenCalledOnce();
+    expect(mockAppsApiClient.createNamespacedDeployment).toHaveBeenCalledOnce();
   });
 
   it('creates generated runtime resources on ADDED', async () => {
@@ -502,7 +697,7 @@ describe('registerAppController', () => {
       }),
     });
     expect(
-    mockNetworkingApiClient.replaceNamespacedIngress,
+      mockNetworkingApiClient.replaceNamespacedIngress,
     ).toHaveBeenCalledWith({
       name: 'demo-app',
       namespace: 'demo-app',
@@ -574,7 +769,9 @@ describe('registerAppController', () => {
 
     expect(mockAppsApiClient.readNamespacedDeployment).not.toHaveBeenCalled();
     expect(mockAppsApiClient.createNamespacedDeployment).not.toHaveBeenCalled();
-    expect(mockAppsApiClient.replaceNamespacedDeployment).not.toHaveBeenCalled();
+    expect(
+      mockAppsApiClient.replaceNamespacedDeployment,
+    ).not.toHaveBeenCalled();
   });
 
   it('preserves observedGeneration during deployment-driven status refreshes', async () => {
