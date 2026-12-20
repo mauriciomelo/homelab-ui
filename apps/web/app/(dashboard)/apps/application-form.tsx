@@ -134,6 +134,7 @@ export function ApplicationForm(
     name: 'app.spec.volumeMounts',
   });
 
+  const appName = useWatch({ control: form.control, name: 'app.metadata.name' });
   const additionalResources = useWatch({
     control: form.control,
     name: 'additionalResources',
@@ -235,6 +236,8 @@ export function ApplicationForm(
       <EnvironmentVariablesSection
         envVariablesLens={appSpecLens.focus('envVariables')}
         additionalResourcesLens={lens.focus('additionalResources')}
+        appName={appName}
+        canRevealRemote={mode === 'edit'}
         fields={fields}
         onAdd={addEnvVariable}
         onRemove={removeEnvVariable}

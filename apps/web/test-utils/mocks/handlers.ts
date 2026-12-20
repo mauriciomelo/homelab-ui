@@ -31,4 +31,14 @@ export const handlers = [
       json: { success: true },
     });
   }),
+  http.post('*/api/app/rpc/apps/getEnvVariableValue', () => {
+    return HttpResponse.json({
+      json: { value: 'mock-secret-value' },
+    });
+  }),
+  http.post('*/api/app/rpc/apps/getEnvVariableValues', () => {
+    return HttpResponse.json({
+      json: { values: {} },
+    });
+  }),
 ];

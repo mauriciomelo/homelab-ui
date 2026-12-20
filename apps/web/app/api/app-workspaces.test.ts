@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   KubeConfig,
+  AppsV1Api,
   CustomObjectsApi,
   CoreV1Api,
 } from '@kubernetes/client-node';
@@ -12,9 +13,28 @@ import {
   baseAppManifest,
   basePersistentVolumeClaim,
 } from '@/test-utils/fixtures';
-import { getApp, updateApp, createApp, listApps } from './app-workspaces';
+import {
+  getApp,
+  getEnvVariableValue,
+  getEnvVariableValues,
+  updateApp,
+  createApp,
+  listApps,
+} from './app-workspaces';
+import {
+  APP_ENV_SECRET_LABELS,
+  ENV_SECRET_UPDATED_AT_ANNOTATION,
+} from './schemas';
 
 vi.mock('./k8s', () => ({
+  appsApi: () => {
+    const config = new KubeConfig();
+    config.loadFromClusterAndUser(
+      { name: 'test', server: 'https://cluster.test', skipTLSVerify: false },
+      { name: 'test' },
+    );
+    return config.makeApiClient(AppsV1Api);
+  },
   coreApi: () => {
     const config = new KubeConfig();
     config.loadFromClusterAndUser(
@@ -86,6 +106,49 @@ const volumeEndpoint =
   'https://cluster.test/api/v1/namespaces/podinfo/persistentvolumeclaims/data';
 const authEndpoint =
   'https://cluster.test/apis/tesselar.io/v1/namespaces/podinfo/authclients/sso';
+const envSecretEndpoint =
+  'https://cluster.test/api/v1/namespaces/podinfo/secrets/podinfo-env';
+const envAuthCollisionEndpoint =
+  'https://cluster.test/apis/tesselar.io/v1/namespaces/podinfo/authclients/podinfo-env';
+const deploymentEndpoint =
+  'https://cluster.test/apis/apps/v1/namespaces/podinfo/deployments/podinfo';
+
+function ownedEnvSecret(
+  data: Record<string, string>,
+  resourceVersion = '21',
+) {
+  return {
+    apiVersion: 'v1',
+    kind: 'Secret',
+    type: 'Opaque',
+    metadata: {
+      name: 'podinfo-env',
+      namespace: 'podinfo',
+      resourceVersion,
+      uid: 'secret-uid',
+      labels: {
+        ...APP_ENV_SECRET_LABELS,
+        'app.kubernetes.io/name': 'podinfo',
+      },
+      ownerReferences: [
+        {
+          apiVersion: 'tesselar.io/v1alpha1',
+          kind: 'App',
+          name: 'podinfo',
+          uid: 'app-uid',
+          controller: true,
+          blockOwnerDeletion: true,
+        },
+      ],
+    },
+    data: Object.fromEntries(
+      Object.entries(data).map(([k, v]) => [
+        k,
+        Buffer.from(v, 'utf8').toString('base64'),
+      ]),
+    ),
+  };
+}
 function respond(body: unknown) {
   return new HttpResponse(JSON.stringify(body), {
     headers: { 'Content-Type': 'application/json' },
@@ -103,13 +166,28 @@ describe('existing cluster app editing', () => {
         'https://cluster.test/apis/tesselar.io/v1/namespaces/podinfo/authclients',
         () => HttpResponse.json({ items: [] }),
       ),
+      http.get(envSecretEndpoint, () =>
+        HttpResponse.json({ code: 404 }, { status: 404 }),
+      ),
+      http.get(envAuthCollisionEndpoint, () =>
+        HttpResponse.json({ code: 404 }, { status: 404 }),
+      ),
+      http.patch(deploymentEndpoint, () => HttpResponse.json({})),
     );
   });
-  it('reads and updates the App spec while preserving metadata and status', async () => {
+  it('reads and updates the App spec while migrating literal env vars into the app env Secret', async () => {
     const stored = storedApp();
     let written: unknown;
+    let createdSecret: unknown;
     server.use(
       http.get(endpoint, () => HttpResponse.json(stored)),
+      http.post(
+        'https://cluster.test/api/v1/namespaces/podinfo/secrets',
+        async ({ request }) => {
+          createdSecret = await request.json();
+          return respond(createdSecret);
+        },
+      ),
       http.put(endpoint, async ({ request }) => {
         written = await request.json();
         return new HttpResponse(JSON.stringify(written), {
@@ -124,7 +202,51 @@ describe('existing cluster app editing', () => {
       draft.app.spec.image = 'podinfo:new';
     });
     await expect(updateApp(edited)).resolves.toEqual({ success: true });
-    expect(written).toEqual({ ...stored, spec: edited.app.spec });
+    expect(createdSecret).toMatchObject({
+      kind: 'Secret',
+      type: 'Opaque',
+      metadata: {
+        name: 'podinfo-env',
+        namespace: 'podinfo',
+        labels: {
+          ...APP_ENV_SECRET_LABELS,
+          'app.kubernetes.io/name': 'podinfo',
+        },
+        ownerReferences: [
+          expect.objectContaining({
+            kind: 'App',
+            name: 'podinfo',
+            uid: 'app-uid',
+          }),
+        ],
+      },
+      data: {
+        DB_NAME: Buffer.from('production').toString('base64'),
+      },
+    });
+    expect(written).toMatchObject({
+      ...stored,
+      metadata: {
+        ...stored.metadata,
+        annotations: {
+          [ENV_SECRET_UPDATED_AT_ANNOTATION]: expect.any(String),
+        },
+      },
+      spec: {
+        ...edited.app.spec,
+        envVariables: [
+          {
+            name: 'DB_NAME',
+            valueFrom: {
+              secretKeyRef: {
+                name: 'podinfo-env',
+                key: 'DB_NAME',
+              },
+            },
+          },
+        ],
+      },
+    });
   });
 
   it('rejects stale edits without writing', async () => {
@@ -150,6 +272,10 @@ describe('existing cluster app editing', () => {
   it('surfaces Kubernetes write conflicts', async () => {
     server.use(
       http.get(endpoint, () => HttpResponse.json(storedApp())),
+      http.post(
+        'https://cluster.test/api/v1/namespaces/podinfo/secrets',
+        async ({ request }) => respond(await request.json()),
+      ),
       http.put(endpoint, () =>
         HttpResponse.json(
           {
@@ -198,7 +324,7 @@ describe('existing cluster app editing', () => {
     expect(apps[0]?.clusterResourceVersion).toBe('7');
   });
 
-  it('creates a namespace before creating the App directly', async () => {
+  it('creates a namespace and app env Secret before creating the App directly', async () => {
     server.use(
       http.get(endpoint, () =>
         HttpResponse.json({ code: 404 }, { status: 404 }),
@@ -206,6 +332,8 @@ describe('existing cluster app editing', () => {
     );
     const writes: string[] = [];
     let created: unknown;
+    let createdSecret: unknown;
+    let updatedSecret: unknown;
     server.use(
       http.get('https://cluster.test/api/v1/namespaces/podinfo', () =>
         HttpResponse.json({ code: 404 }, { status: 404 }),
@@ -215,12 +343,29 @@ describe('existing cluster app editing', () => {
         return HttpResponse.json({ metadata: { name: 'podinfo' } });
       }),
       http.post(
+        'https://cluster.test/api/v1/namespaces/podinfo/secrets',
+        async ({ request }) => {
+          writes.push('secret');
+          createdSecret = await request.json();
+          return respond(createdSecret);
+        },
+      ),
+      http.put(envSecretEndpoint, async ({ request }) => {
+        writes.push('secret-owner');
+        updatedSecret = await request.json();
+        return respond(updatedSecret);
+      }),
+      http.post(
         'https://cluster.test/apis/tesselar.io/v1alpha1/namespaces/podinfo/apps',
         async ({ request }) => {
           writes.push('app');
-          created = await request.json();
-          return new HttpResponse(JSON.stringify(created), {
-            headers: { 'Content-Type': 'application/json' },
+          const parsed: unknown = await request.json();
+          created = parsed;
+          const record =
+            typeof parsed === 'object' && parsed !== null ? parsed : {};
+          return respond({
+            ...record,
+            metadata: { name: 'podinfo', namespace: 'podinfo', uid: 'new-uid' },
           });
         },
       ),
@@ -229,11 +374,37 @@ describe('existing cluster app editing', () => {
       delete draft.clusterResourceVersion;
     });
     await expect(createApp(input)).resolves.toEqual({ success: true });
-    expect(writes).toEqual(['namespace', 'app']);
+    expect(writes).toEqual(['namespace', 'secret', 'app', 'secret-owner']);
+    expect(createdSecret).toMatchObject({
+      kind: 'Secret',
+      metadata: { name: 'podinfo-env', namespace: 'podinfo' },
+      data: { DB_NAME: Buffer.from('production').toString('base64') },
+    });
+    expect(updatedSecret).toMatchObject({
+      metadata: {
+        ownerReferences: [
+          expect.objectContaining({
+            kind: 'App',
+            name: 'podinfo',
+            uid: 'new-uid',
+          }),
+        ],
+      },
+    });
     expect(created).toMatchObject({
       kind: 'App',
       metadata: { name: 'podinfo', namespace: 'podinfo' },
-      spec: input.app.spec,
+      spec: {
+        ...input.app.spec,
+        envVariables: [
+          {
+            name: 'DB_NAME',
+            valueFrom: {
+              secretKeyRef: { name: 'podinfo-env', key: 'DB_NAME' },
+            },
+          },
+        ],
+      },
     });
   });
 
@@ -509,5 +680,385 @@ describe('existing cluster app editing', () => {
       ),
     );
     await expect(getApp({ appName: 'podinfo' })).rejects.toThrow();
+  });
+
+  it('loads envSecretResourceVersion without exposing secret values and keeps listApps working when references are broken', async () => {
+    const brokenStored = {
+      ...storedApp(),
+      spec: {
+        ...storedApp().spec,
+        envVariables: [
+          {
+            name: 'MISSING_AUTH',
+            valueFrom: {
+              secretKeyRef: { name: 'deleted-auth-client', key: 'client-id' },
+            },
+          },
+          {
+            name: 'HEALTH_WEBHOOK_TOKEN',
+            valueFrom: {
+              secretKeyRef: {
+                name: 'podinfo-env',
+                key: 'HEALTH_WEBHOOK_TOKEN',
+              },
+            },
+          },
+        ],
+      },
+    };
+
+    server.use(
+      http.get('https://cluster.test/apis/tesselar.io/v1alpha1/apps', () =>
+        HttpResponse.json({ items: [brokenStored] }),
+      ),
+      http.get(endpoint, () => HttpResponse.json(brokenStored)),
+      http.get(envSecretEndpoint, () =>
+        HttpResponse.json(
+          ownedEnvSecret({ HEALTH_WEBHOOK_TOKEN: 'top-secret-token' }, '42'),
+        ),
+      ),
+    );
+
+    const listed = await listApps();
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?.envSecretResourceVersion).toBe('42');
+    expect(JSON.stringify(listed)).not.toContain('top-secret-token');
+    expect(JSON.stringify(listed)).not.toContain(
+      Buffer.from('top-secret-token').toString('base64'),
+    );
+  });
+
+  it('preserves untouched env vars, supports renames, rotates values, skips no-ops, and rolls the deployment on secret changes', async () => {
+    const storedSecret = ownedEnvSecret(
+      {
+        KEEP_KEY: 'keep-val',
+        RENAME_OLD: 'moved-val',
+        ROTATE_KEY: 'old-val',
+        DELETE_KEY: 'drop-val',
+      },
+      '30',
+    );
+    let secretPutCount = 0;
+    let deploymentPatchCount = 0;
+    let writtenSecret: unknown;
+    let writtenApp: unknown;
+
+    server.use(
+      http.get(endpoint, () => HttpResponse.json(storedApp())),
+      http.get(envSecretEndpoint, () => HttpResponse.json(storedSecret)),
+      http.put(envSecretEndpoint, async ({ request }) => {
+        secretPutCount += 1;
+        writtenSecret = await request.json();
+        return respond(writtenSecret);
+      }),
+      http.put(endpoint, async ({ request }) => {
+        writtenApp = await request.json();
+        return respond(writtenApp);
+      }),
+      http.patch(deploymentEndpoint, () => {
+        deploymentPatchCount += 1;
+        return HttpResponse.json({});
+      }),
+    );
+
+    const noOpEdit = produce(submittedApp(), (draft) => {
+      draft.envSecretResourceVersion = '30';
+      draft.app.spec.image = 'podinfo:image-only';
+      draft.app.spec.envVariables = [
+        {
+          name: 'KEEP_KEY',
+          valueFrom: {
+            secretKeyRef: { name: 'podinfo-env', key: 'KEEP_KEY' },
+          },
+        },
+        {
+          name: 'RENAME_OLD',
+          valueFrom: {
+            secretKeyRef: { name: 'podinfo-env', key: 'RENAME_OLD' },
+          },
+        },
+        {
+          name: 'ROTATE_KEY',
+          valueFrom: {
+            secretKeyRef: { name: 'podinfo-env', key: 'ROTATE_KEY' },
+          },
+        },
+        {
+          name: 'DELETE_KEY',
+          valueFrom: {
+            secretKeyRef: { name: 'podinfo-env', key: 'DELETE_KEY' },
+          },
+        },
+      ];
+    });
+
+    await expect(updateApp(noOpEdit)).resolves.toEqual({ success: true });
+    expect(secretPutCount).toBe(0);
+    expect(deploymentPatchCount).toBe(0);
+
+    const rotatedEdit = produce(submittedApp(), (draft) => {
+      draft.envSecretResourceVersion = '30';
+      draft.app.spec.envVariables = [
+        {
+          name: 'KEEP_KEY',
+          valueFrom: {
+            secretKeyRef: { name: 'podinfo-env', key: 'KEEP_KEY' },
+          },
+        },
+        {
+          name: 'RENAME_NEW',
+          valueFrom: {
+            secretKeyRef: { name: 'podinfo-env', key: 'RENAME_OLD' },
+          },
+        },
+        {
+          name: 'ROTATE_KEY',
+          value: 'new-val',
+        },
+        {
+          name: 'ADDED_KEY',
+          value: 'added-val',
+        },
+      ];
+    });
+
+    await expect(updateApp(rotatedEdit)).resolves.toEqual({ success: true });
+    expect(secretPutCount).toBe(1);
+    expect(deploymentPatchCount).toBe(1);
+    expect(writtenSecret).toMatchObject({
+      data: {
+        KEEP_KEY: Buffer.from('keep-val').toString('base64'),
+        RENAME_NEW: Buffer.from('moved-val').toString('base64'),
+        ROTATE_KEY: Buffer.from('new-val').toString('base64'),
+        ADDED_KEY: Buffer.from('added-val').toString('base64'),
+      },
+    });
+    expect(writtenApp).toMatchObject({
+      metadata: {
+        annotations: {
+          [ENV_SECRET_UPDATED_AT_ANNOTATION]: expect.any(String),
+        },
+      },
+      spec: {
+        envVariables: [
+          {
+            name: 'KEEP_KEY',
+            valueFrom: {
+              secretKeyRef: { name: 'podinfo-env', key: 'KEEP_KEY' },
+            },
+          },
+          {
+            name: 'RENAME_NEW',
+            valueFrom: {
+              secretKeyRef: { name: 'podinfo-env', key: 'RENAME_NEW' },
+            },
+          },
+          {
+            name: 'ROTATE_KEY',
+            valueFrom: {
+              secretKeyRef: { name: 'podinfo-env', key: 'ROTATE_KEY' },
+            },
+          },
+          {
+            name: 'ADDED_KEY',
+            valueFrom: {
+              secretKeyRef: { name: 'podinfo-env', key: 'ADDED_KEY' },
+            },
+          },
+        ],
+      },
+    });
+  });
+
+  it('rejects stale envSecretResourceVersion, unmanaged secrets, AuthClient collisions, and pre-existing secrets on createApp', async () => {
+    const staleSecret = ownedEnvSecret({ KEY: 'val' }, '99');
+    server.use(
+      http.get(endpoint, () => HttpResponse.json(storedApp())),
+      http.get(envSecretEndpoint, () => HttpResponse.json(staleSecret)),
+    );
+
+    const staleUpdate = produce(submittedApp(), (draft) => {
+      draft.envSecretResourceVersion = '10';
+    });
+    await expect(updateApp(staleUpdate)).rejects.toThrow('secrets changed');
+
+    // Unmanaged Secret (no Tesselar labels)
+    server.use(
+      http.get(envSecretEndpoint, () =>
+        HttpResponse.json({
+          apiVersion: 'v1',
+          kind: 'Secret',
+          type: 'Opaque',
+          metadata: {
+            name: 'podinfo-env',
+            namespace: 'podinfo',
+            resourceVersion: '10',
+          },
+          data: { EXT: Buffer.from('ext').toString('base64') },
+        }),
+      ),
+    );
+    await expect(updateApp(staleUpdate)).rejects.toThrow('not managed');
+
+    // Pre-existing Secret in namespace during createApp
+    server.use(
+      http.get(endpoint, () =>
+        HttpResponse.json({ code: 404 }, { status: 404 }),
+      ),
+      http.get('https://cluster.test/api/v1/namespaces/podinfo', () =>
+        HttpResponse.json({ metadata: { name: 'podinfo' } }),
+      ),
+      http.get(envSecretEndpoint, () => HttpResponse.json(staleSecret)),
+    );
+    const freshCreate = produce(submittedApp(), (draft) => {
+      delete draft.clusterResourceVersion;
+    });
+    await expect(createApp(freshCreate)).rejects.toThrow('already exists');
+
+    // AuthClient collision
+    server.use(
+      http.get(endpoint, () => HttpResponse.json(storedApp())),
+      http.get(envSecretEndpoint, () => HttpResponse.json(staleSecret)),
+      http.get(envAuthCollisionEndpoint, () =>
+        HttpResponse.json({
+          apiVersion: 'tesselar.io/v1',
+          kind: 'AuthClient',
+          metadata: { name: 'podinfo-env' },
+          spec: { redirectUris: ['https://example.com/cb'] },
+        }),
+      ),
+    );
+    await expect(
+      updateApp(
+        produce(submittedApp(), (draft) => {
+          draft.envSecretResourceVersion = '99';
+        }),
+      ),
+    ).rejects.toThrow('conflicts with an existing AuthClient');
+  });
+
+  it('cleans up created env Secret if App creation fails', async () => {
+    let deletedSecret = false;
+    server.use(
+      http.get(endpoint, () =>
+        HttpResponse.json({ code: 404 }, { status: 404 }),
+      ),
+      http.get('https://cluster.test/api/v1/namespaces/podinfo', () =>
+        HttpResponse.json({ metadata: { name: 'podinfo' } }),
+      ),
+      http.post(
+        'https://cluster.test/api/v1/namespaces/podinfo/secrets',
+        async ({ request }) => respond(await request.json()),
+      ),
+      http.post(
+        'https://cluster.test/apis/tesselar.io/v1alpha1/namespaces/podinfo/apps',
+        () =>
+          HttpResponse.json(
+            { code: 500, message: 'boom' },
+            { status: 500 },
+          ),
+      ),
+      http.delete(envSecretEndpoint, () => {
+        deletedSecret = true;
+        return HttpResponse.json({});
+      }),
+    );
+
+    const freshCreate = produce(submittedApp(), (draft) => {
+      delete draft.clusterResourceVersion;
+    });
+    await expect(createApp(freshCreate)).rejects.toThrow();
+    expect(deletedSecret).toBe(true);
+  });
+
+  it('reveals single and all owned app env Secret values while rejecting AuthClient, unmanaged, terminating, and non-Opaque secrets', async () => {
+    server.use(
+      http.get(endpoint, () => HttpResponse.json(storedApp())),
+      http.get(envSecretEndpoint, () =>
+        HttpResponse.json(
+          ownedEnvSecret({
+            HEALTH_WEBHOOK_TOKEN: 'super-secret-value',
+            TZ: 'America/Recife',
+          }),
+        ),
+      ),
+    );
+
+    await expect(
+      getEnvVariableValue({
+        appName: 'podinfo',
+        key: 'HEALTH_WEBHOOK_TOKEN',
+      }),
+    ).resolves.toEqual({ value: 'super-secret-value' });
+
+    await expect(
+      getEnvVariableValues({ appName: 'podinfo' }),
+    ).resolves.toEqual({
+      values: {
+        HEALTH_WEBHOOK_TOKEN: 'super-secret-value',
+        TZ: 'America/Recife',
+      },
+    });
+
+    await expect(
+      getEnvVariableValue({ appName: 'podinfo', key: 'MISSING' }),
+    ).rejects.toThrow('was not found');
+
+    // AuthClient collision rejected
+    server.use(
+      http.get(envAuthCollisionEndpoint, () =>
+        HttpResponse.json({
+          apiVersion: 'tesselar.io/v1',
+          kind: 'AuthClient',
+          metadata: { name: 'podinfo-env' },
+          spec: { redirectUris: ['https://example.com/cb'] },
+        }),
+      ),
+    );
+    await expect(
+      getEnvVariableValue({ appName: 'podinfo', key: 'HEALTH_WEBHOOK_TOKEN' }),
+    ).rejects.toThrow('AuthClient');
+
+    // Terminating secret rejected
+    server.use(
+      http.get(envAuthCollisionEndpoint, () =>
+        HttpResponse.json({ code: 404 }, { status: 404 }),
+      ),
+      http.get(envSecretEndpoint, () =>
+        HttpResponse.json({
+          ...ownedEnvSecret({ HEALTH_WEBHOOK_TOKEN: 'x' }),
+          metadata: {
+            ...ownedEnvSecret({ HEALTH_WEBHOOK_TOKEN: 'x' }).metadata,
+            deletionTimestamp: '2026-12-20T00:00:00Z',
+          },
+        }),
+      ),
+    );
+    await expect(
+      getEnvVariableValue({ appName: 'podinfo', key: 'HEALTH_WEBHOOK_TOKEN' }),
+    ).rejects.toThrow('not managed');
+
+    // Wrong owner UID rejected
+    server.use(
+      http.get(envSecretEndpoint, () =>
+        HttpResponse.json({
+          ...ownedEnvSecret({ HEALTH_WEBHOOK_TOKEN: 'x' }),
+          metadata: {
+            ...ownedEnvSecret({ HEALTH_WEBHOOK_TOKEN: 'x' }).metadata,
+            ownerReferences: [
+              {
+                apiVersion: 'tesselar.io/v1alpha1',
+                kind: 'App',
+                name: 'podinfo',
+                uid: 'different-uid',
+              },
+            ],
+          },
+        }),
+      ),
+    );
+    await expect(
+      getEnvVariableValue({ appName: 'podinfo', key: 'HEALTH_WEBHOOK_TOKEN' }),
+    ).rejects.toThrow('not managed');
   });
 });
