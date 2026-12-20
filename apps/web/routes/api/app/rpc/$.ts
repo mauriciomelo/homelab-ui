@@ -10,7 +10,14 @@ const noStoreRpcPaths = new Set([
 ]);
 
 export function shouldDisableRpcCaching(requestUrl: string) {
-  const normalizedPath = new URL(requestUrl).pathname.replace(/\/+$/, '');
+  const rawPathname = new URL(requestUrl).pathname;
+  let decodedPathname = rawPathname;
+  try {
+    decodedPathname = decodeURIComponent(rawPathname);
+  } catch {
+    decodedPathname = rawPathname;
+  }
+  const normalizedPath = decodedPathname.replace(/\/+$/, '');
   return noStoreRpcPaths.has(normalizedPath);
 }
 

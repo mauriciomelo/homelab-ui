@@ -137,7 +137,6 @@ function ownedEnvSecret(
           name: 'podinfo',
           uid: 'app-uid',
           controller: true,
-          blockOwnerDeletion: true,
         },
       ],
     },
@@ -171,6 +170,14 @@ describe('existing cluster app editing', () => {
       ),
       http.get(envAuthCollisionEndpoint, () =>
         HttpResponse.json({ code: 404 }, { status: 404 }),
+      ),
+      http.get(deploymentEndpoint, () =>
+        HttpResponse.json({
+          apiVersion: 'apps/v1',
+          kind: 'Deployment',
+          metadata: { name: 'podinfo', namespace: 'podinfo' },
+          spec: { template: { metadata: { labels: { app: 'podinfo' } } } },
+        }),
       ),
       http.patch(deploymentEndpoint, () => HttpResponse.json({})),
     );
@@ -823,7 +830,8 @@ describe('existing cluster app editing', () => {
     });
 
     await expect(updateApp(rotatedEdit)).resolves.toEqual({ success: true });
-    expect(secretPutCount).toBe(1);
+    // Phase 1 adds new keys while preserving old keys; Phase 2 prunes old keys after App PUT.
+    expect(secretPutCount).toBe(2);
     expect(deploymentPatchCount).toBe(1);
     expect(writtenSecret).toMatchObject({
       data: {
@@ -1060,5 +1068,243 @@ describe('existing cluster app editing', () => {
     await expect(
       getEnvVariableValue({ appName: 'podinfo', key: 'HEALTH_WEBHOOK_TOKEN' }),
     ).rejects.toThrow('not managed');
+
+    // Missing ownerReferences or missing type rejected (fail closed)
+    server.use(
+      http.get(envSecretEndpoint, () =>
+        HttpResponse.json({
+          ...ownedEnvSecret({ HEALTH_WEBHOOK_TOKEN: 'x' }),
+          metadata: {
+            ...ownedEnvSecret({ HEALTH_WEBHOOK_TOKEN: 'x' }).metadata,
+            ownerReferences: [],
+          },
+        }),
+      ),
+    );
+    await expect(
+      getEnvVariableValue({ appName: 'podinfo', key: 'HEALTH_WEBHOOK_TOKEN' }),
+    ).rejects.toThrow('not managed');
+
+    server.use(
+      http.get(envSecretEndpoint, () => {
+        const { type: _omitted, ...withoutType } = ownedEnvSecret({
+          HEALTH_WEBHOOK_TOKEN: 'x',
+        });
+        void _omitted;
+        return HttpResponse.json(withoutType);
+      }),
+    );
+    await expect(
+      getEnvVariableValue({ appName: 'podinfo', key: 'HEALTH_WEBHOOK_TOKEN' }),
+    ).rejects.toThrow('not managed');
+  });
+
+  it('does not delete the live Secret if attaching ownerReferences fails after App creation', async () => {
+    let deletedSecret = false;
+    server.use(
+      http.get(endpoint, () =>
+        HttpResponse.json({ code: 404 }, { status: 404 }),
+      ),
+      http.get('https://cluster.test/api/v1/namespaces/podinfo', () =>
+        HttpResponse.json({ metadata: { name: 'podinfo' } }),
+      ),
+      http.post(
+        'https://cluster.test/api/v1/namespaces/podinfo/secrets',
+        async ({ request }) => {
+          const parsed: unknown = await request.json();
+          const record =
+            typeof parsed === 'object' && parsed !== null ? parsed : {};
+          return respond({
+            ...record,
+            metadata: {
+              name: 'podinfo-env',
+              namespace: 'podinfo',
+              uid: 'created-sec-uid',
+              resourceVersion: '1',
+            },
+          });
+        },
+      ),
+      http.post(
+        'https://cluster.test/apis/tesselar.io/v1alpha1/namespaces/podinfo/apps',
+        async ({ request }) => {
+          const parsed: unknown = await request.json();
+          const record =
+            typeof parsed === 'object' && parsed !== null ? parsed : {};
+          return respond({
+            ...record,
+            metadata: { name: 'podinfo', namespace: 'podinfo', uid: 'new-uid' },
+          });
+        },
+      ),
+      http.put(envSecretEndpoint, () =>
+        HttpResponse.json({ code: 500, message: 'transient' }, { status: 500 }),
+      ),
+      http.delete(envSecretEndpoint, () => {
+        deletedSecret = true;
+        return HttpResponse.json({});
+      }),
+    );
+
+    const freshCreate = produce(submittedApp(), (draft) => {
+      delete draft.clusterResourceVersion;
+    });
+    await expect(createApp(freshCreate)).rejects.toThrow();
+    expect(deletedSecret).toBe(false);
+  });
+
+  it('preserves old keys and rolls back Secret writes when App PUT fails, strips last-applied annotation, and deletes empty Secrets with preconditions', async () => {
+    const storedSecret = ownedEnvSecret({ OLD_KEY: 'old-val' }, '55');
+    const secretPuts: unknown[] = [];
+    let deleteBody: unknown;
+    let writtenApp: unknown;
+
+    server.use(
+      http.get(endpoint, () =>
+        HttpResponse.json({
+          ...storedApp(),
+          metadata: {
+            ...storedApp().metadata,
+            annotations: {
+              'kubectl.kubernetes.io/last-applied-configuration':
+                '{"spec":{"envVariables":[{"name":"OLD_KEY","value":"leaked"}]}}',
+              'custom.io/keep': 'yes',
+            },
+          },
+        }),
+      ),
+      http.get(envSecretEndpoint, () => HttpResponse.json(storedSecret)),
+      http.put(envSecretEndpoint, async ({ request }) => {
+        const body: unknown = await request.json();
+        secretPuts.push(body);
+        return respond(body);
+      }),
+      http.put(endpoint, () =>
+        HttpResponse.json({ code: 409, message: 'conflict' }, { status: 409 }),
+      ),
+    );
+
+    const renameEdit = produce(submittedApp(), (draft) => {
+      draft.envSecretResourceVersion = '55';
+      draft.app.spec.envVariables = [
+        {
+          name: 'NEW_KEY',
+          valueFrom: { secretKeyRef: { name: 'podinfo-env', key: 'OLD_KEY' } },
+        },
+      ];
+    });
+    await expect(updateApp(renameEdit)).rejects.toThrow();
+    // Phase 1 kept OLD_KEY alongside NEW_KEY, and rollback restored OLD_KEY only.
+    expect(secretPuts).toHaveLength(2);
+    expect(secretPuts[0]).toMatchObject({
+      data: {
+        OLD_KEY: Buffer.from('old-val').toString('base64'),
+        NEW_KEY: Buffer.from('old-val').toString('base64'),
+      },
+    });
+    expect(secretPuts[1]).toMatchObject({
+      data: { OLD_KEY: Buffer.from('old-val').toString('base64') },
+    });
+
+    // Now let App PUT succeed and verify last-applied-configuration is stripped and custom annotations kept
+    server.use(
+      http.put(endpoint, async ({ request }) => {
+        writtenApp = await request.json();
+        return respond(writtenApp);
+      }),
+    );
+    await expect(updateApp(renameEdit)).resolves.toEqual({ success: true });
+    expect(writtenApp).toMatchObject({
+      metadata: {
+        annotations: {
+          'custom.io/keep': 'yes',
+          [ENV_SECRET_UPDATED_AT_ANNOTATION]: expect.any(String),
+        },
+      },
+    });
+    expect(JSON.stringify(writtenApp)).not.toContain(
+      'last-applied-configuration',
+    );
+
+    // Deleting the last env var deletes the Secret with UID & resourceVersion preconditions
+    server.use(
+      http.delete(envSecretEndpoint, async ({ request }) => {
+        deleteBody = await request.json();
+        return HttpResponse.json({});
+      }),
+    );
+    const clearAll = produce(submittedApp(), (draft) => {
+      draft.envSecretResourceVersion = '55';
+      draft.app.spec.envVariables = [];
+    });
+    await expect(updateApp(clearAll)).resolves.toEqual({ success: true });
+    expect(deleteBody).toEqual({
+      preconditions: { uid: 'secret-uid', resourceVersion: '55' },
+    });
+  });
+
+  it('retries a missing Deployment rollout annotation on a subsequent no-op save and skips when already converged', async () => {
+    const storedSecret = ownedEnvSecret({ KEY: 'val' }, '60');
+    let patchCount = 0;
+    let deploymentRolloutAnnotation: string | undefined;
+
+    server.use(
+      http.get(endpoint, () =>
+        HttpResponse.json({
+          ...storedApp(),
+          metadata: {
+            ...storedApp().metadata,
+            annotations: {
+              [ENV_SECRET_UPDATED_AT_ANNOTATION]: '2026-12-20T18:00:00.000Z',
+            },
+          },
+        }),
+      ),
+      http.get(envSecretEndpoint, () => HttpResponse.json(storedSecret)),
+      http.put(endpoint, async ({ request }) => respond(await request.json())),
+      http.get(deploymentEndpoint, () =>
+        HttpResponse.json({
+          apiVersion: 'apps/v1',
+          kind: 'Deployment',
+          metadata: { name: 'podinfo', namespace: 'podinfo' },
+          spec: {
+            template: {
+              metadata: {
+                labels: { app: 'podinfo' },
+                ...(deploymentRolloutAnnotation
+                  ? {
+                      annotations: {
+                        [ENV_SECRET_UPDATED_AT_ANNOTATION]:
+                          deploymentRolloutAnnotation,
+                      },
+                    }
+                  : {}),
+              },
+            },
+          },
+        }),
+      ),
+      http.patch(deploymentEndpoint, () => {
+        patchCount += 1;
+        deploymentRolloutAnnotation = '2026-12-20T18:00:00.000Z';
+        return HttpResponse.json({});
+      }),
+    );
+
+    const noOpBundle = produce(submittedApp(), (draft) => {
+      draft.envSecretResourceVersion = '60';
+      draft.app.spec.envVariables = [
+        {
+          name: 'KEY',
+          valueFrom: { secretKeyRef: { name: 'podinfo-env', key: 'KEY' } },
+        },
+      ];
+    });
+
+    await expect(updateApp(noOpBundle)).resolves.toEqual({ success: true });
+    expect(patchCount).toBe(1);
+
+    await expect(updateApp(noOpBundle)).resolves.toEqual({ success: true });
+    expect(patchCount).toBe(1);
   });
 });

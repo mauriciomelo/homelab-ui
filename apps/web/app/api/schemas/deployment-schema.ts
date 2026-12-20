@@ -126,6 +126,7 @@ export const deploymentSchema = z.object({
         labels: z.object({
           app: z.string(),
         }),
+        annotations: z.record(z.string(), z.string()).optional(),
       }),
       spec: deploymentPodSpecSchema,
     }),

@@ -198,7 +198,10 @@ function AuthClientLinkMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={() => onLinkClear(index)}>
+        <DropdownMenuItem
+          disabled={!isLinked}
+          onSelect={() => onLinkClear(index)}
+        >
           <Unlink2 className="text-muted-foreground h-4 w-4" />
           Unlink
         </DropdownMenuItem>
@@ -244,10 +247,12 @@ type EnvVariableRowProps = {
   appName: string;
   canRevealRemote: boolean;
   allRevealed: boolean;
+  revealAllToken: number;
   sharedRevealedValues: Record<string, string>;
   authClientReferences: AuthClientReference[];
   onLinkSelect: (index: number, name: string, key: AuthClientKey) => void;
   onLinkClear: (index: number) => void;
+  onRowEdited: () => void;
   onRemove: (index: number) => void;
 };
 
@@ -258,6 +263,7 @@ function useEnvSecretRowActions({
   isStoredAppEnv,
   localValue,
   allRevealed,
+  revealAllToken,
   sharedRevealedValues,
 }: {
   appName: string;
@@ -266,6 +272,7 @@ function useEnvSecretRowActions({
   isStoredAppEnv: boolean;
   localValue?: string;
   allRevealed: boolean;
+  revealAllToken: number;
   sharedRevealedValues: Record<string, string>;
 }) {
   const editVersionRef = useRef(0);
@@ -278,13 +285,14 @@ function useEnvSecretRowActions({
   const [fetchError, setFetchError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (allRevealed) {
+    if (allRevealed && revealAllToken > 0) {
       setIsRowRevealed(true);
-    } else {
+    } else if (!allRevealed) {
+      editVersionRef.current += 1;
       setIsRowRevealed(false);
       setRevealedValue(null);
     }
-  }, [allRevealed]);
+  }, [allRevealed, revealAllToken]);
 
   useEffect(() => {
     return () => {
@@ -578,21 +586,29 @@ function EnvVariableValueControl({
   );
 }
 
+function asOptionalEnvVariable(
+  value: EnvVariable | undefined,
+): EnvVariable | undefined {
+  return value;
+}
+
 function EnvVariableRow({
   lens,
   index,
   appName,
   canRevealRemote,
   allRevealed,
+  revealAllToken,
   sharedRevealedValues,
   authClientReferences,
   onLinkSelect,
   onLinkClear,
+  onRowEdited,
   onRemove,
 }: EnvVariableRowProps) {
   const { setValue } = useFormContext<AppBundleSchema>();
   const { control, name } = lens.interop();
-  const envVariable = useWatch({ control, name });
+  const envVariable = asOptionalEnvVariable(useWatch({ control, name }));
   const nameInterop = lens.focus('name').interop();
   const valueLens = lens.focus('value');
 
@@ -614,7 +630,7 @@ function EnvVariableRow({
     }
   }, [isAuthClientLinked, isStoredAppEnv, storedRef]);
 
-  const varName = envVariable.name;
+  const varName = envVariable?.name ?? '';
   const storedKey = isStoredAppEnv ? storedRef?.key : undefined;
   const canFetchRemote =
     isStoredAppEnv &&
@@ -627,8 +643,9 @@ function EnvVariableRow({
     storedKey,
     canFetchRemote,
     isStoredAppEnv,
-    localValue: envVariable.value,
+    localValue: envVariable?.value,
     allRevealed,
+    revealAllToken,
     sharedRevealedValues,
   });
 
@@ -636,6 +653,7 @@ function EnvVariableRow({
     nextText: string,
     fieldOnChange: (value: string) => void,
   ) => {
+    onRowEdited();
     if (nextText === '' && originalStoredRef.current) {
       actions.markEdited(true);
       setValue(
@@ -709,7 +727,7 @@ function EnvVariableRow({
             isCopied={actions.isCopied}
             canToggleReveal={isStoredAppEnv ? canFetchRemote : true}
             canCopy={
-              isStoredAppEnv ? canFetchRemote : Boolean(envVariable.value)
+              isStoredAppEnv ? canFetchRemote : Boolean(envVariable?.value)
             }
             onToggleReveal={() => void actions.handleToggleReveal()}
             onCopy={() => void actions.handleCopy()}
@@ -721,10 +739,14 @@ function EnvVariableRow({
           authClientReferences={authClientReferences}
           onLinkSelect={(rowIndex, secretName, key) => {
             originalStoredRef.current = undefined;
+            actions.markEdited(true);
+            onRowEdited();
             onLinkSelect(rowIndex, secretName, key);
           }}
           onLinkClear={(rowIndex) => {
             originalStoredRef.current = undefined;
+            actions.markEdited(true);
+            onRowEdited();
             onLinkClear(rowIndex);
           }}
         />
@@ -771,11 +793,17 @@ export function EnvironmentVariablesSection({
   const { control, name } = envVariablesLens.interop();
 
   const [allRevealed, setAllRevealed] = useState(false);
+  const [revealAllToken, setRevealAllToken] = useState(0);
   const [isRevealingAll, setIsRevealingAll] = useState(false);
   const [revealAllError, setRevealAllError] = useState<string | null>(null);
   const [sharedRevealedValues, setSharedRevealedValues] = useState<
     Record<string, string>
   >({});
+  const revealAllVersionRef = useRef(0);
+
+  const cancelPendingRevealAll = () => {
+    revealAllVersionRef.current += 1;
+  };
 
   const hasAppEnvVariables = envVariables.some(
     (variable) =>
@@ -789,10 +817,14 @@ export function EnvironmentVariablesSection({
   const handleToggleRevealAll = async () => {
     setRevealAllError(null);
     if (allRevealed) {
+      cancelPendingRevealAll();
       setAllRevealed(false);
       setSharedRevealedValues({});
       return;
     }
+
+    const requestVersion = revealAllVersionRef.current + 1;
+    revealAllVersionRef.current = requestVersion;
 
     if (hasStoredAppEnvVariables && canRevealRemote && appName) {
       setIsRevealingAll(true);
@@ -800,14 +832,20 @@ export function EnvironmentVariablesSection({
         const response = await appOrpcClient.apps.getEnvVariableValues({
           appName,
         });
+        if (revealAllVersionRef.current !== requestVersion) {
+          return;
+        }
         setSharedRevealedValues(response.values);
         setAllRevealed(true);
+        setRevealAllToken((token) => token + 1);
       } catch (error) {
-        setRevealAllError(
-          error instanceof Error
-            ? error.message
-            : 'Unable to reveal environment variables.',
-        );
+        if (revealAllVersionRef.current === requestVersion) {
+          setRevealAllError(
+            error instanceof Error
+              ? error.message
+              : 'Unable to reveal environment variables.',
+          );
+        }
       } finally {
         setIsRevealingAll(false);
       }
@@ -815,6 +853,7 @@ export function EnvironmentVariablesSection({
     }
 
     setAllRevealed(true);
+    setRevealAllToken((token) => token + 1);
   };
 
   return (
@@ -874,10 +913,12 @@ export function EnvironmentVariablesSection({
                 appName={appName}
                 canRevealRemote={canRevealRemote}
                 allRevealed={allRevealed}
+                revealAllToken={revealAllToken}
                 sharedRevealedValues={sharedRevealedValues}
                 authClientReferences={authClientReferences}
                 onLinkSelect={handleEnvLinkSelect}
                 onLinkClear={handleEnvLinkClear}
+                onRowEdited={cancelPendingRevealAll}
                 onRemove={onRemove}
               />
             ))}

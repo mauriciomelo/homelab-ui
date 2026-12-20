@@ -5,6 +5,7 @@ describe('app RPC cache control matching', () => {
   it.each([
     'https://tesselar.home.example.com/api/app/rpc/apps/getEnvVariableValue',
     'https://tesselar.home.example.com/api/app/rpc/apps/getEnvVariableValue/',
+    'https://tesselar.home.example.com/api/app/rpc/apps/%67etEnvVariableValue',
     'https://tesselar.home.example.com/api/app/rpc/apps/getEnvVariableValues',
     'https://tesselar.home.example.com/api/app/rpc/apps/getEnvVariableValues/',
   ])('disables caching for %s', (url) => {

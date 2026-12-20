@@ -28,6 +28,9 @@ import {
   namespaceSchema,
 } from './schemas';
 
+const LAST_APPLIED_ANNOTATION =
+  'kubectl.kubernetes.io/last-applied-configuration';
+
 const requiredBundleFiles: ReadonlySet<string> = new Set([
   'app.yaml',
   'namespace.yaml',
@@ -171,11 +174,7 @@ export async function createApp(input: AppBundleSchema) {
 
   let createdEnvSecret: V1Secret | undefined;
   if (needsEnvSecret) {
-    if (await hasAuthClient(name, secretName)) {
-      throw new Error(
-        `Secret "${secretName}" conflicts with an existing AuthClient.`,
-      );
-    }
+    await assertNoAuthClientCollision(name, secretName);
     const existingSecret = await readEnvSecretIfExists(name);
     if (existingSecret) {
       throw new Error(
@@ -188,47 +187,41 @@ export async function createApp(input: AppBundleSchema) {
     });
   }
 
+  let createdAppResult: unknown;
   try {
     await applyAdditionalResources(name, bundle.additionalResources);
-    const createdAppResult: unknown =
-      await customObjectsApi().createNamespacedCustomObject({
-        ...identity,
-        namespace: name,
-        body: {
-          ...bundle.app,
-          metadata: { ...bundle.app.metadata, namespace: name },
-          spec: {
-            ...bundle.app.spec,
-            envVariables: persistedEnvVariables,
-          },
+    createdAppResult = await customObjectsApi().createNamespacedCustomObject({
+      ...identity,
+      namespace: name,
+      body: {
+        ...bundle.app,
+        metadata: { ...bundle.app.metadata, namespace: name },
+        spec: {
+          ...bundle.app.spec,
+          envVariables: persistedEnvVariables,
         },
-      });
-
-    const parsedCreated = createdAppMetadataSchema.safeParse(createdAppResult);
-    const createdUid = parsedCreated.success
-      ? parsedCreated.data.metadata?.uid
-      : undefined;
-    if (createdEnvSecret && createdUid) {
-      const latestSecret =
-        (await readEnvSecretIfExists(name)) ?? createdEnvSecret;
-      await coreApi().replaceNamespacedSecret({
-        name: secretName,
-        namespace: name,
-        body: buildEnvSecretBody(
-          name,
-          nextSecretData,
-          createdUid,
-          latestSecret,
-        ),
-      });
-    }
+      },
+    });
   } catch (error) {
     if (createdEnvSecret) {
-      await coreApi()
-        .deleteNamespacedSecret({ name: secretName, namespace: name })
-        .catch(() => undefined);
+      await deleteEnvSecretWithPreconditions(name, createdEnvSecret).catch(
+        () => undefined,
+      );
     }
     throw error;
+  }
+
+  const parsedCreated = createdAppMetadataSchema.safeParse(createdAppResult);
+  const createdUid = parsedCreated.success
+    ? parsedCreated.data.metadata?.uid
+    : undefined;
+  if (createdEnvSecret && createdUid) {
+    await attachCreatedEnvSecretOwner({
+      appName: name,
+      appUid: createdUid,
+      createdEnvSecret,
+      data: nextSecretData,
+    });
   }
 
   return { success: true };
@@ -245,10 +238,16 @@ export async function updateApp(input: AppBundleSchema) {
     throw new Error('The app changed in the cluster. Reload it before saving.');
   }
 
+  const wantsAppEnvSecret = bundle.app.spec.envVariables.some(
+    (variable) =>
+      !variable.valueFrom ||
+      isAppEnvSecretRef(name, variable.valueFrom.secretKeyRef),
+  );
   const existingSecret = await verifyUpdateEnvSecretPreconditions({
     appName: name,
     appUid: stored.metadata.uid,
     expectedResourceVersion: bundle.envSecretResourceVersion,
+    wantsAppEnvSecret,
   });
 
   const { nextSecretData, persistedEnvVariables } = prepareUpdateEnvSecret(
@@ -263,44 +262,96 @@ export async function updateApp(input: AppBundleSchema) {
 
   await applyAdditionalResources(name, bundle.additionalResources);
 
-  const secretChanged = await reconcileEnvSecret({
+  const stageResult = await stageEnvSecretBeforeAppUpdate({
     appName: name,
     appUid: stored.metadata.uid,
     existingSecret,
     nextSecretData,
   });
 
+  const secretChanged = !isEqual(existingSecret?.data ?? {}, nextSecretData);
   const updatedAt = secretChanged ? new Date().toISOString() : undefined;
-  const nextAnnotations = updatedAt
-    ? {
-        ...stored.metadata.annotations,
-        [ENV_SECRET_UPDATED_AT_ANNOTATION]: updatedAt,
-      }
-    : stored.metadata.annotations;
-
-  await customObjectsApi().replaceNamespacedCustomObject({
-    ...identity,
-    name,
-    namespace: name,
-    body: {
-      ...stored,
-      metadata: {
-        ...stored.metadata,
-        ...bundle.app.metadata,
-        ...(nextAnnotations ? { annotations: nextAnnotations } : {}),
-      },
-      spec: {
-        ...bundle.app.spec,
-        envVariables: persistedEnvVariables,
-      },
-    },
+  const nextAnnotations = buildNextAppAnnotations({
+    storedAnnotations: stored.metadata.annotations,
+    submittedAnnotations: bundle.app.metadata.annotations,
+    updatedAt,
+    stripLastApplied: Object.keys(nextSecretData).length > 0,
   });
 
-  if (updatedAt) {
-    await triggerDeploymentRollout(name, updatedAt);
+  try {
+    await customObjectsApi().replaceNamespacedCustomObject({
+      ...identity,
+      name,
+      namespace: name,
+      body: {
+        ...stored,
+        metadata: {
+          ...stored.metadata,
+          ...bundle.app.metadata,
+          ...(nextAnnotations ? { annotations: nextAnnotations } : {}),
+        },
+        spec: {
+          ...bundle.app.spec,
+          envVariables: persistedEnvVariables,
+        },
+      },
+    });
+  } catch (error) {
+    await rollbackStagedEnvSecret({
+      appName: name,
+      appUid: stored.metadata.uid,
+      existingSecret,
+      stageResult,
+    }).catch(() => undefined);
+    throw error;
+  }
+
+  await finalizeEnvSecretAfterAppUpdate({
+    appName: name,
+    appUid: stored.metadata.uid,
+    existingSecret,
+    stageResult,
+    nextSecretData,
+  });
+
+  const desiredRolloutAt =
+    updatedAt ?? nextAnnotations?.[ENV_SECRET_UPDATED_AT_ANNOTATION];
+  if (desiredRolloutAt) {
+    await reconcileDeploymentRollout(name, desiredRolloutAt);
   }
 
   return { success: true };
+}
+
+function buildNextAppAnnotations({
+  storedAnnotations,
+  submittedAnnotations,
+  updatedAt,
+  stripLastApplied,
+}: {
+  storedAnnotations?: Record<string, string>;
+  submittedAnnotations?: Record<string, string>;
+  updatedAt?: string;
+  stripLastApplied: boolean;
+}) {
+  if (!storedAnnotations && !submittedAnnotations && !updatedAt) {
+    return undefined;
+  }
+
+  const merged: Record<string, string> = {
+    ...storedAnnotations,
+    ...submittedAnnotations,
+  };
+
+  if (stripLastApplied) {
+    delete merged[LAST_APPLIED_ANNOTATION];
+  }
+
+  if (updatedAt) {
+    merged[ENV_SECRET_UPDATED_AT_ANNOTATION] = updatedAt;
+  }
+
+  return merged;
 }
 
 async function assertNoAuthClientCollision(
@@ -318,10 +369,12 @@ async function verifyUpdateEnvSecretPreconditions({
   appName,
   appUid,
   expectedResourceVersion,
+  wantsAppEnvSecret,
 }: {
   appName: string;
   appUid?: string;
   expectedResourceVersion?: string;
+  wantsAppEnvSecret: boolean;
 }) {
   const secretName = envSecretName(appName);
   const existingSecret = await readEnvSecretIfExists(appName);
@@ -335,12 +388,17 @@ async function verifyUpdateEnvSecretPreconditions({
     return undefined;
   }
 
-  await assertNoAuthClientCollision(appName, secretName);
   if (!isOwnedEnvSecret(existingSecret, appName, appUid)) {
+    if (!wantsAppEnvSecret && !expectedResourceVersion) {
+      return undefined;
+    }
+    await assertNoAuthClientCollision(appName, secretName);
     throw new Error(
       `Refusing to modify Secret "${secretName}" because it is not managed by Tesselar.`,
     );
   }
+
+  await assertNoAuthClientCollision(appName, secretName);
   if (existingSecret.metadata?.resourceVersion !== expectedResourceVersion) {
     throw new Error(
       'The app secrets changed in the cluster. Reload it before saving.',
@@ -545,10 +603,10 @@ function isOwnedEnvSecret(
   appName: string,
   appUid?: string,
 ): boolean {
-  if (secret.metadata?.deletionTimestamp) {
+  if (!appUid || secret.metadata?.deletionTimestamp) {
     return false;
   }
-  if (secret.type && secret.type !== 'Opaque') {
+  if (secret.type !== 'Opaque') {
     return false;
   }
   const labels = secret.metadata?.labels;
@@ -563,15 +621,16 @@ function isOwnedEnvSecret(
     return false;
   }
   const ownerReferences = secret.metadata?.ownerReferences;
-  if (ownerReferences && ownerReferences.length > 0) {
-    return ownerReferences.some(
-      (reference) =>
-        reference.kind === 'App' &&
-        reference.name === appName &&
-        (!appUid || reference.uid === appUid),
-    );
+  if (!ownerReferences || ownerReferences.length === 0) {
+    return false;
   }
-  return true;
+  return ownerReferences.some(
+    (reference) =>
+      reference.apiVersion === 'tesselar.io/v1alpha1' &&
+      reference.kind === 'App' &&
+      reference.name === appName &&
+      reference.uid === appUid,
+  );
 }
 
 async function readVerifiedEnvSecretForReveal(appName: string) {
@@ -709,7 +768,6 @@ function buildEnvSecretBody(
           name: appName,
           uid: appUid,
           controller: true,
-          blockOwnerDeletion: true,
         },
       ]
     : existing?.metadata?.ownerReferences;
@@ -734,7 +792,40 @@ function buildEnvSecretBody(
   };
 }
 
-async function reconcileEnvSecret({
+async function attachCreatedEnvSecretOwner({
+  appName,
+  appUid,
+  createdEnvSecret,
+  data,
+}: {
+  appName: string;
+  appUid: string;
+  createdEnvSecret: V1Secret;
+  data: Record<string, string>;
+}) {
+  const secretName = envSecretName(appName);
+  const latestSecret = await readEnvSecretIfExists(appName);
+  const targetSecret =
+    latestSecret &&
+    (!createdEnvSecret.metadata?.uid ||
+      latestSecret.metadata?.uid === createdEnvSecret.metadata.uid)
+      ? latestSecret
+      : createdEnvSecret;
+
+  await coreApi().replaceNamespacedSecret({
+    name: secretName,
+    namespace: appName,
+    body: buildEnvSecretBody(appName, data, appUid, targetSecret),
+  });
+}
+
+type StagedEnvSecretResult = {
+  action: 'none' | 'created' | 'updated';
+  writtenSecret?: V1Secret;
+  stagedData: Record<string, string>;
+};
+
+async function stageEnvSecretBeforeAppUpdate({
   appName,
   appUid,
   existingSecret,
@@ -744,50 +835,158 @@ async function reconcileEnvSecret({
   appUid?: string;
   existingSecret?: V1Secret;
   nextSecretData: Record<string, string>;
-}): Promise<boolean> {
-  const secretName = envSecretName(appName);
+}): Promise<StagedEnvSecretResult> {
   const hasEntries = Object.keys(nextSecretData).length > 0;
 
   if (!hasEntries) {
-    if (!existingSecret) {
-      return false;
-    }
-    await coreApi().deleteNamespacedSecret({
-      name: secretName,
-      namespace: appName,
-    });
-    return true;
+    return { action: 'none', stagedData: existingSecret?.data ?? {} };
   }
 
   if (!existingSecret) {
-    await coreApi().createNamespacedSecret({
+    const created = await coreApi().createNamespacedSecret({
       namespace: appName,
       body: buildEnvSecretBody(appName, nextSecretData, appUid),
     });
-    return true;
+    return {
+      action: 'created',
+      writtenSecret: created,
+      stagedData: nextSecretData,
+    };
   }
 
   const existingData = existingSecret.data ?? {};
-  const needsOwnerRef =
-    Boolean(appUid) &&
-    !(existingSecret.metadata?.ownerReferences ?? []).some(
-      (ref) => ref.kind === 'App' && ref.name === appName && ref.uid === appUid,
-    );
+  // Phase 1 keeps all existing keys while adding/updating new ones so a failed
+  // App replace never leaves the still-active App referencing missing keys.
+  const stagedData: Record<string, string> = {
+    ...existingData,
+    ...nextSecretData,
+  };
 
-  if (isEqual(existingData, nextSecretData) && !needsOwnerRef) {
-    return false;
+  if (isEqual(existingData, stagedData)) {
+    return { action: 'none', stagedData: existingData };
+  }
+
+  const updated = await coreApi().replaceNamespacedSecret({
+    name: envSecretName(appName),
+    namespace: appName,
+    body: buildEnvSecretBody(appName, stagedData, appUid, existingSecret),
+  });
+  return { action: 'updated', writtenSecret: updated, stagedData };
+}
+
+async function rollbackStagedEnvSecret({
+  appName,
+  appUid,
+  existingSecret,
+  stageResult,
+}: {
+  appName: string;
+  appUid?: string;
+  existingSecret?: V1Secret;
+  stageResult: StagedEnvSecretResult;
+}) {
+  if (stageResult.action === 'created' && stageResult.writtenSecret) {
+    await deleteEnvSecretWithPreconditions(appName, stageResult.writtenSecret);
+    return;
+  }
+
+  if (
+    stageResult.action === 'updated' &&
+    existingSecret &&
+    stageResult.writtenSecret
+  ) {
+    await coreApi().replaceNamespacedSecret({
+      name: envSecretName(appName),
+      namespace: appName,
+      body: buildEnvSecretBody(
+        appName,
+        existingSecret.data ?? {},
+        appUid,
+        stageResult.writtenSecret,
+      ),
+    });
+  }
+}
+
+async function finalizeEnvSecretAfterAppUpdate({
+  appName,
+  appUid,
+  existingSecret,
+  stageResult,
+  nextSecretData,
+}: {
+  appName: string;
+  appUid?: string;
+  existingSecret?: V1Secret;
+  stageResult: StagedEnvSecretResult;
+  nextSecretData: Record<string, string>;
+}) {
+  const hasEntries = Object.keys(nextSecretData).length > 0;
+
+  if (!hasEntries) {
+    if (existingSecret) {
+      await deleteEnvSecretWithPreconditions(appName, existingSecret);
+    }
+    return;
+  }
+
+  if (isEqual(stageResult.stagedData, nextSecretData)) {
+    return;
+  }
+
+  const baseSecret = stageResult.writtenSecret ?? existingSecret;
+  if (!baseSecret) {
+    return;
   }
 
   await coreApi().replaceNamespacedSecret({
-    name: secretName,
+    name: envSecretName(appName),
     namespace: appName,
-    body: buildEnvSecretBody(appName, nextSecretData, appUid, existingSecret),
+    body: buildEnvSecretBody(appName, nextSecretData, appUid, baseSecret),
   });
-
-  return !isEqual(existingData, nextSecretData);
 }
 
-async function triggerDeploymentRollout(name: string, updatedAt: string) {
+async function deleteEnvSecretWithPreconditions(
+  appName: string,
+  secret: V1Secret,
+) {
+  const uid = secret.metadata?.uid;
+  const resourceVersion = secret.metadata?.resourceVersion;
+  const preconditions =
+    uid || resourceVersion
+      ? {
+          ...(uid ? { uid } : {}),
+          ...(resourceVersion ? { resourceVersion } : {}),
+        }
+      : undefined;
+
+  await coreApi().deleteNamespacedSecret({
+    name: envSecretName(appName),
+    namespace: appName,
+    ...(preconditions ? { body: { preconditions } } : {}),
+  });
+}
+
+async function reconcileDeploymentRollout(name: string, desiredRolloutAt: string) {
+  const deployment = await appsApi()
+    .readNamespacedDeployment({ name, namespace: name })
+    .catch((error: unknown) => {
+      if (!isNotFound(error)) throw error;
+      return undefined;
+    });
+
+  if (!deployment) {
+    return;
+  }
+
+  const currentRolloutAt =
+    deployment.spec?.template.metadata?.annotations?.[
+      ENV_SECRET_UPDATED_AT_ANNOTATION
+    ];
+  if (currentRolloutAt === desiredRolloutAt) {
+    return;
+  }
+
   await appsApi()
     .patchNamespacedDeployment(
       {
@@ -798,7 +997,7 @@ async function triggerDeploymentRollout(name: string, updatedAt: string) {
             template: {
               metadata: {
                 annotations: {
-                  [ENV_SECRET_UPDATED_AT_ANNOTATION]: updatedAt,
+                  [ENV_SECRET_UPDATED_AT_ANNOTATION]: desiredRolloutAt,
                 },
               },
             },
