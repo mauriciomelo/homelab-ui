@@ -1,10 +1,6 @@
 import * as z from 'zod';
 
-import {
-  AdditionalResourceSchema,
-  AppBundleSchema,
-  AppSchema,
-} from './schemas';
+import { AdditionalResourceSchema, AppSchema } from './schemas';
 import {
   deploymentSchema,
   ENV_SECRET_UPDATED_AT_ANNOTATION,
@@ -136,7 +132,7 @@ export function toManifests(
                 name: port.name,
                 containerPort: port.containerPort,
               })),
-              env: toContainerEnvVariables(app.spec.envVariables),
+              env: app.spec.envVariables,
               resources: app.spec.resources,
               volumeMounts: app.spec.volumeMounts,
               ...healthProbes,
@@ -231,16 +227,6 @@ export function toManifests(
   };
 }
 
-export function toBundleManifests({
-  app,
-  additionalResources,
-}: AppBundleSchema): AppManifests {
-  return {
-    ...toManifests(app),
-    additionalResources,
-  };
-}
-
 function buildHealthProbes(check: HealthCheck) {
   return {
     startupProbe: {
@@ -258,7 +244,9 @@ function buildHealthProbes(check: HealthCheck) {
   };
 }
 
-function deriveVolumesFromMounts(volumeMounts: AppSchema['spec']['volumeMounts']) {
+function deriveVolumesFromMounts(
+  volumeMounts: AppSchema['spec']['volumeMounts'],
+) {
   if (!volumeMounts) {
     return;
   }
@@ -273,20 +261,4 @@ function deriveVolumesFromMounts(volumeMounts: AppSchema['spec']['volumeMounts']
       claimName: volumeMountName,
     },
   }));
-}
-
-function toContainerEnvVariables(envVariables: AppSchema['spec']['envVariables']) {
-  return envVariables.map((envVariable) => {
-    if (envVariable.valueFrom) {
-      return {
-        name: envVariable.name,
-        valueFrom: envVariable.valueFrom,
-      };
-    }
-
-    return {
-      name: envVariable.name,
-      value: envVariable.value ?? '',
-    };
-  });
 }

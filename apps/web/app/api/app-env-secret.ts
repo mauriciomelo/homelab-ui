@@ -179,8 +179,8 @@ export function getAppReferencedEnvSecretKeys(
 ): Set<string> {
   const keys = new Set<string>();
   for (const envVariable of envVariables) {
-    const secretKeyRef = envVariable.valueFrom?.secretKeyRef;
-    if (secretKeyRef && isAppEnvSecretRef(appName, secretKeyRef)) {
+    const { secretKeyRef } = envVariable.valueFrom;
+    if (isAppEnvSecretRef(appName, secretKeyRef)) {
       keys.add(secretKeyRef.key);
     }
   }

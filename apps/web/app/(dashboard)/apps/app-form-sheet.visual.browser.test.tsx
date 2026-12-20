@@ -9,7 +9,7 @@ import {
   test,
   userEvent,
 } from '@/test-utils/browser';
-import { baseApp } from '@/test-utils/fixtures';
+import { baseApp, storedVariable } from '@/test-utils/fixtures';
 
 vi.mock('server-only', () => ({}));
 
@@ -105,10 +105,7 @@ describe('app-form-sheet visual', () => {
             },
           },
         },
-        {
-          name: 'WEBUI_URL',
-          value: 'https://openwebui.home.example.com',
-        },
+        storedVariable('openwebui', 'WEBUI_URL'),
       ];
       app.app.spec.resources.limits = { cpu: '500m', memory: '512Mi' };
       app.app.spec.ingress = { port: { name: 'web' } };

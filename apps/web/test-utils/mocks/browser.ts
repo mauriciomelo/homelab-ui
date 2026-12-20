@@ -13,7 +13,12 @@ const appsData = [
       },
       spec: {
         image: 'postgres:16',
-        envVariables: [{ name: 'DB_NAME', value: 'production' }],
+        envVariables: [
+          {
+            name: 'DB_NAME',
+            valueFrom: { secretKeyRef: { name: 'my-app-env', key: 'DB_NAME' } },
+          },
+        ],
         ports: [],
       },
     },

@@ -7,7 +7,7 @@ import { FileUp } from 'lucide-react';
 import YAML from 'yaml';
 import {
   appBundleSchema,
-  appSchema,
+  appInputSchema,
   type AppBundleSchema,
 } from '@/app/api/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -123,7 +123,7 @@ export const useAppDropArea = ({
         return;
       }
 
-      const appResult = appSchema.safeParse(parsed);
+      const appResult = appInputSchema.safeParse(parsed);
 
       if (appResult.success) {
         form.reset({

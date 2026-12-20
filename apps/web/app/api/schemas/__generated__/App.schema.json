@@ -71,7 +71,7 @@
           }
         },
         "envVariables": {
-          "description": "Environment variables for the app; can reference AuthClient secrets via valueFrom.secretKeyRef",
+          "description": "Environment variables sourced from app or AuthClient Secrets",
           "type": "array",
           "items": {
             "type": "object",
@@ -80,10 +80,6 @@
                 "description": "Environment variable name",
                 "type": "string",
                 "minLength": 1
-              },
-              "value": {
-                "description": "Environment variable literal value (example: \"https://example.com\")",
-                "type": "string"
               },
               "valueFrom": {
                 "description": "Value sourced from a secret",
@@ -116,7 +112,8 @@
               }
             },
             "required": [
-              "name"
+              "name",
+              "valueFrom"
             ]
           }
         },

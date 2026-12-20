@@ -4,6 +4,7 @@ import {
   appBundleSchema,
   appSchema,
   deploymentSchema,
+  envSecretName,
   ingressSchema,
   kustomizationSchema,
   namespaceSchema,
@@ -11,6 +12,13 @@ import {
   serviceSchema,
 } from '@/app/api/schemas';
 import z from 'zod';
+
+export function storedVariable(appName: string, name: string) {
+  return {
+    name,
+    valueFrom: { secretKeyRef: { name: envSecretName(appName), key: name } },
+  };
+}
 
 export const baseAppManifest: z.infer<typeof appSchema> = Object.freeze({
   apiVersion: 'tesselar.io/v1alpha1',
@@ -21,7 +29,7 @@ export const baseAppManifest: z.infer<typeof appSchema> = Object.freeze({
   spec: {
     image: 'postgres:16',
     ports: [{ name: 'http', containerPort: 80 }],
-    envVariables: [{ name: 'DB_NAME', value: 'production' }],
+    envVariables: [],
     resources: {
       requests: { cpu: '50m', memory: '128Mi' },
       limits: { cpu: '1000m', memory: '1Gi' },
@@ -31,16 +39,19 @@ export const baseAppManifest: z.infer<typeof appSchema> = Object.freeze({
 });
 
 export const baseAppBundle: z.infer<typeof appBundleSchema> = Object.freeze({
-  app: baseAppManifest,
+  app: {
+    ...baseAppManifest,
+    spec: {
+      ...baseAppManifest.spec,
+      envVariables: [{ name: 'DB_NAME', value: 'production' }],
+    },
+  },
   additionalResources: [],
 });
 
-export const basePersistedAppManifest: z.infer<typeof appSchema> = Object.freeze({
-  ...baseAppManifest,
-});
-
 export const baseApp: PublishedAppBundle = Object.freeze({
-  ...baseAppBundle,
+  app: baseAppManifest,
+  additionalResources: [],
   status: {
     phase: APP_STATUS.RUNNING,
     placements: [],
