@@ -5,6 +5,7 @@ import {
   type V1Secret,
 } from '@kubernetes/client-node';
 import { z } from 'zod/v4';
+import crypto from 'crypto';
 import fs from 'fs';
 import YAML from 'yaml';
 import isEqual from 'lodash/isEqual';
@@ -21,6 +22,8 @@ import {
 import { appsApi, customObjectsApi, coreApi } from './k8s';
 import { getLiveApps, watchLiveApps } from './applications';
 import {
+  ENV_SECRET_REVISION_ANNOTATION,
+  ENV_SECRET_STAGING_ANNOTATION,
   ENV_SECRET_UPDATED_AT_ANNOTATION,
   appBundleReadSchema,
   appBundleSchema,
@@ -200,6 +203,8 @@ export async function createApp(input: AppBundleSchema) {
     });
   }
 
+  const createRevision = needsEnvSecret ? crypto.randomUUID() : undefined;
+
   let createdEnvSecret: V1Secret | undefined;
   if (needsEnvSecret) {
     await assertNoAuthClientCollision(name, secretName);
@@ -211,12 +216,19 @@ export async function createApp(input: AppBundleSchema) {
     }
     createdEnvSecret = await coreApi().createNamespacedSecret({
       namespace: name,
-      body: buildEnvSecretBody(name, nextSecretData),
+      body: buildEnvSecretBody(
+        name,
+        nextSecretData,
+        undefined,
+        undefined,
+        createRevision,
+      ),
     });
   }
 
   const nextCreateAnnotations = buildNextAppAnnotations({
     submittedAnnotations: bundle.app.metadata.annotations,
+    secretRevision: createRevision,
     omitWhenEmpty: true,
   });
   const { annotations: _submittedAnnotations, ...metadataWithoutAnnotations } =
@@ -246,13 +258,15 @@ export async function createApp(input: AppBundleSchema) {
       },
     });
   } catch (error) {
-    if (
-      createdEnvSecret &&
-      (await canSafelyRollbackCreateEnvSecret(name, appCreateAttempted, error))
-    ) {
-      await deleteEnvSecretWithPreconditions(name, createdEnvSecret).catch(
-        () => undefined,
-      );
+    if (createdEnvSecret) {
+      await handleFailedCreateAppEnvSecret({
+        appName: name,
+        appCreateAttempted,
+        createRevision,
+        createdEnvSecret,
+        data: nextSecretData,
+        error,
+      });
     }
     throw error;
   }
@@ -300,6 +314,7 @@ export async function updateApp(input: AppBundleSchema) {
     name,
     bundle.app.spec.envVariables,
     existingSecret?.data ?? {},
+    storedApp.spec.envVariables,
   );
 
   if (Object.keys(nextSecretData).length > 0 && !existingSecret) {
@@ -321,6 +336,7 @@ export async function updateApp(input: AppBundleSchema) {
     storedAnnotations: stored.metadata.annotations,
     submittedAnnotations: bundle.app.metadata.annotations,
     updatedAt,
+    secretRevision: stageResult.stagingRevision,
   });
   const nextAppSpec = {
     ...bundle.app.spec,
@@ -391,14 +407,21 @@ function buildNextAppAnnotations({
   storedAnnotations,
   submittedAnnotations,
   updatedAt,
+  secretRevision,
   omitWhenEmpty = false,
 }: {
   storedAnnotations?: Record<string, string>;
   submittedAnnotations?: Record<string, string>;
   updatedAt?: string;
+  secretRevision?: string;
   omitWhenEmpty?: boolean;
 }) {
-  if (!storedAnnotations && !submittedAnnotations && !updatedAt) {
+  if (
+    !storedAnnotations &&
+    !submittedAnnotations &&
+    !updatedAt &&
+    !secretRevision
+  ) {
     return undefined;
   }
 
@@ -409,15 +432,39 @@ function buildNextAppAnnotations({
 
   delete merged[LAST_APPLIED_ANNOTATION];
 
-  if (updatedAt) {
-    merged[ENV_SECRET_UPDATED_AT_ANNOTATION] = updatedAt;
-  }
+  restoreOrUpdateManagedAnnotation(
+    merged,
+    ENV_SECRET_UPDATED_AT_ANNOTATION,
+    storedAnnotations?.[ENV_SECRET_UPDATED_AT_ANNOTATION],
+    updatedAt,
+  );
+  restoreOrUpdateManagedAnnotation(
+    merged,
+    ENV_SECRET_REVISION_ANNOTATION,
+    storedAnnotations?.[ENV_SECRET_REVISION_ANNOTATION],
+    secretRevision,
+  );
 
   if (omitWhenEmpty && Object.keys(merged).length === 0) {
     return undefined;
   }
 
   return merged;
+}
+
+function restoreOrUpdateManagedAnnotation(
+  target: Record<string, string>,
+  key: string,
+  storedValue: string | undefined,
+  nextValue: string | undefined,
+) {
+  if (nextValue) {
+    target[key] = nextValue;
+  } else if (storedValue) {
+    target[key] = storedValue;
+  } else {
+    delete target[key];
+  }
 }
 
 async function assertNoAuthClientCollision(
@@ -759,12 +806,19 @@ function prepareUpdateEnvSecret(
   appName: string,
   envVariables: AppBundleSchema['app']['spec']['envVariables'],
   existingData: Record<string, string>,
+  storedEnvVariables: AppBundleSchema['app']['spec']['envVariables'],
 ) {
   const secretName = envSecretName(appName);
   const nextSecretData: Record<string, string> = {};
   const persistedEnvVariables: AppBundleSchema['app']['spec']['envVariables'] =
     [];
   const earlierNames = new Set<string>();
+  const storedLiteralValues = new Map<string, string>();
+  for (const storedVariable of storedEnvVariables) {
+    if (!storedVariable.valueFrom && storedVariable.value !== undefined) {
+      storedLiteralValues.set(storedVariable.name, storedVariable.value);
+    }
+  }
 
   for (const envVariable of envVariables) {
     if (envVariable.valueFrom) {
@@ -795,12 +849,19 @@ function prepareUpdateEnvSecret(
       continue;
     }
 
-    const value = envVariable.value ?? '';
-    assertNoKubernetesEnvExpansion(envVariable.name, value, earlierNames);
+    const rawValue = envVariable.value ?? '';
+    assertNoKubernetesEnvExpansion(envVariable.name, rawValue, earlierNames);
+    const isUnchangedMigratedLiteral =
+      storedLiteralValues.get(envVariable.name) === rawValue;
+    // Kubernetes reduces "$$" to "$" in literal env values, whereas secretKeyRef supplies
+    // stored bytes verbatim. Preserve the original runtime value when migrating existing literals.
+    const persistedValue = isUnchangedMigratedLiteral
+      ? rawValue.replaceAll('$$', '$')
+      : rawValue;
     setStringEntry(
       nextSecretData,
       envVariable.name,
-      Buffer.from(value, 'utf8').toString('base64'),
+      Buffer.from(persistedValue, 'utf8').toString('base64'),
     );
     persistedEnvVariables.push({
       name: envVariable.name,
@@ -832,7 +893,7 @@ async function attachCreatedEnvSecretOwner({
   await coreApi().replaceNamespacedSecret({
     name: secretName,
     namespace: appName,
-    body: buildEnvSecretBody(appName, data, appUid, createdEnvSecret),
+    body: buildEnvSecretBody(appName, data, appUid, createdEnvSecret, null),
   });
 }
 
@@ -840,6 +901,7 @@ type StagedEnvSecretResult = {
   action: 'none' | 'created' | 'updated';
   writtenSecret?: V1Secret;
   stagedData: Record<string, string>;
+  stagingRevision?: string;
 };
 
 async function stageEnvSecretBeforeAppUpdate({
@@ -860,14 +922,22 @@ async function stageEnvSecretBeforeAppUpdate({
   }
 
   if (!existingSecret) {
+    const stagingRevision = crypto.randomUUID();
     const created = await coreApi().createNamespacedSecret({
       namespace: appName,
-      body: buildEnvSecretBody(appName, nextSecretData, appUid),
+      body: buildEnvSecretBody(
+        appName,
+        nextSecretData,
+        appUid,
+        undefined,
+        stagingRevision,
+      ),
     });
     return {
       action: 'created',
       writtenSecret: created,
       stagedData: nextSecretData,
+      stagingRevision,
     };
   }
 
@@ -880,12 +950,24 @@ async function stageEnvSecretBeforeAppUpdate({
     return { action: 'none', stagedData: existingData };
   }
 
+  const stagingRevision = crypto.randomUUID();
   const updated = await coreApi().replaceNamespacedSecret({
     name: envSecretName(appName),
     namespace: appName,
-    body: buildEnvSecretBody(appName, stagedData, appUid, existingSecret),
+    body: buildEnvSecretBody(
+      appName,
+      stagedData,
+      appUid,
+      existingSecret,
+      stagingRevision,
+    ),
   });
-  return { action: 'updated', writtenSecret: updated, stagedData };
+  return {
+    action: 'updated',
+    writtenSecret: updated,
+    stagedData,
+    stagingRevision,
+  };
 }
 
 async function rollbackStagedEnvSecret({
@@ -909,6 +991,9 @@ async function rollbackStagedEnvSecret({
     existingSecret &&
     stageResult.writtenSecret
   ) {
+    const previousStagingRevision =
+      existingSecret.metadata?.annotations?.[ENV_SECRET_STAGING_ANNOTATION] ??
+      null;
     await coreApi().replaceNamespacedSecret({
       name: envSecretName(appName),
       namespace: appName,
@@ -917,6 +1002,7 @@ async function rollbackStagedEnvSecret({
         existingSecret.data ?? {},
         appUid,
         stageResult.writtenSecret,
+        previousStagingRevision,
       ),
     });
   }
@@ -938,13 +1024,18 @@ async function finalizeEnvSecretAfterAppUpdate({
   deployment?: V1Deployment;
 }) {
   const hasEntries = Object.keys(nextSecretData).length > 0;
+  const deletingSecret = !hasEntries && Boolean(existingSecret);
   const keysToRemove = Object.keys(stageResult.stagedData).filter(
     (key) => !hasOwnStringEntry(nextSecretData, key),
   );
 
   if (
-    keysToRemove.length > 0 &&
-    deploymentStillReferencesAnyKey(deployment, envSecretName(appName), keysToRemove)
+    deploymentStillBlocksEnvSecretCleanup(
+      deployment,
+      envSecretName(appName),
+      keysToRemove,
+      deletingSecret,
+    )
   ) {
     // Let app-controller prune or delete once it applies the updated Deployment.
     return;
@@ -969,16 +1060,17 @@ async function finalizeEnvSecretAfterAppUpdate({
   await coreApi().replaceNamespacedSecret({
     name: envSecretName(appName),
     namespace: appName,
-    body: buildEnvSecretBody(appName, nextSecretData, appUid, baseSecret),
+    body: buildEnvSecretBody(appName, nextSecretData, appUid, baseSecret, null),
   });
 }
 
-function deploymentStillReferencesAnyKey(
+function deploymentStillBlocksEnvSecretCleanup(
   deployment: V1Deployment | undefined,
   secretName: string,
   keysToRemove: string[],
+  deletingSecret: boolean,
 ): boolean {
-  if (!deployment) {
+  if (!deployment || (keysToRemove.length === 0 && !deletingSecret)) {
     return false;
   }
   const usage = inspectDeploymentEnvSecretUsage(deployment, secretName);
@@ -1093,19 +1185,55 @@ async function readStoredAppIfExists(name: string) {
   }
 }
 
-async function canSafelyRollbackCreateEnvSecret(
-  name: string,
-  appCreateAttempted: boolean,
-  error: unknown,
-): Promise<boolean> {
+async function handleFailedCreateAppEnvSecret({
+  appName,
+  appCreateAttempted,
+  createRevision,
+  createdEnvSecret,
+  data,
+  error,
+}: {
+  appName: string;
+  appCreateAttempted: boolean;
+  createRevision?: string;
+  createdEnvSecret: V1Secret;
+  data: Record<string, string>;
+  error: unknown;
+}) {
   if (!appCreateAttempted || isDeterministicWriteRejection(error)) {
-    return true;
+    await deleteEnvSecretWithPreconditions(appName, createdEnvSecret).catch(
+      () => undefined,
+    );
+    return;
   }
+
+  let existing: z.infer<typeof storedAppSchema> | undefined;
   try {
-    const existing = await readStoredAppIfExists(name);
-    return existing === undefined;
+    existing = await readStoredAppIfExists(appName);
   } catch {
-    return false;
+    return;
+  }
+
+  if (!existing) {
+    await deleteEnvSecretWithPreconditions(appName, createdEnvSecret).catch(
+      () => undefined,
+    );
+    return;
+  }
+
+  const committedRevision =
+    existing.metadata.annotations?.[ENV_SECRET_REVISION_ANNOTATION];
+  if (
+    createRevision &&
+    committedRevision === createRevision &&
+    existing.metadata.uid
+  ) {
+    await attachCreatedEnvSecretOwner({
+      appName,
+      appUid: existing.metadata.uid,
+      createdEnvSecret,
+      data,
+    }).catch(() => undefined);
   }
 }
 

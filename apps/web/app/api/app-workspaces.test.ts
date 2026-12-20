@@ -1386,14 +1386,15 @@ describe('existing cluster app editing', () => {
     expect(patchCount).toBe(1);
   });
 
-  it('does not roll back the live Secret when an ambiguous 500 error occurs after App create or update persisted', async () => {
-    let createExists = false;
+  it('does not roll back the live Secret when an ambiguous 500 error occurs after App create or update persisted, and recovers create ownerReferences', async () => {
+    let persistedCreatedApp: unknown;
     let deletedOnCreate = false;
+    let recoveredOwnerBody: unknown;
 
     server.use(
       http.get(endpoint, () =>
-        createExists
-          ? HttpResponse.json(storedApp())
+        persistedCreatedApp
+          ? HttpResponse.json(persistedCreatedApp)
           : HttpResponse.json({ code: 404 }, { status: 404 }),
       ),
       http.get('https://cluster.test/api/v1/namespaces/podinfo', () =>
@@ -1418,14 +1419,35 @@ describe('existing cluster app editing', () => {
       ),
       http.post(
         'https://cluster.test/apis/tesselar.io/v1alpha1/namespaces/podinfo/apps',
-        () => {
-          createExists = true;
+        async ({ request }) => {
+          const body: unknown = await request.json();
+          const record = typeof body === 'object' && body !== null ? body : {};
+          const rawMetadata =
+            'metadata' in record &&
+            typeof record.metadata === 'object' &&
+            record.metadata !== null
+              ? record.metadata
+              : {};
+          persistedCreatedApp = {
+            ...record,
+            metadata: {
+              ...rawMetadata,
+              name: 'podinfo',
+              namespace: 'podinfo',
+              resourceVersion: '1',
+              uid: 'committed-create-uid',
+            },
+          };
           return HttpResponse.json(
             { code: 500, message: 'connection reset after commit' },
             { status: 500 },
           );
         },
       ),
+      http.put(envSecretEndpoint, async ({ request }) => {
+        recoveredOwnerBody = await request.json();
+        return respond(recoveredOwnerBody);
+      }),
       http.delete(envSecretEndpoint, () => {
         deletedOnCreate = true;
         return HttpResponse.json({});
@@ -1437,6 +1459,18 @@ describe('existing cluster app editing', () => {
     });
     await expect(createApp(freshCreate)).rejects.toThrow();
     expect(deletedOnCreate).toBe(false);
+    expect(recoveredOwnerBody).toMatchObject({
+      metadata: {
+        resourceVersion: '1',
+        ownerReferences: [
+          expect.objectContaining({
+            kind: 'App',
+            name: 'podinfo',
+            uid: 'committed-create-uid',
+          }),
+        ],
+      },
+    });
 
     // Same for updateApp: PUT commits (resourceVersion advances) but response returns 500.
     let currentAppRv = '7';
@@ -1684,7 +1718,8 @@ describe('existing cluster app editing', () => {
       },
     });
 
-    // 4. Rejects Kubernetes $(OTHER_VAR) expansion references before migration.
+    // 4. Rejects Kubernetes $(OTHER_VAR) expansion references before migration,
+    // and unescapes "$$" -> "$" for untouched migrated literals while keeping new values verbatim.
     const expansionEdit = produce(submittedApp(), (draft) => {
       draft.envSecretResourceVersion = '77';
       draft.app.spec.envVariables = [
@@ -1695,5 +1730,49 @@ describe('existing cluster app editing', () => {
     await expect(updateApp(expansionEdit)).rejects.toThrow(
       'references "$(HOST)"',
     );
+
+    let migratedSecretBody: unknown;
+    server.use(
+      http.get(endpoint, () =>
+        HttpResponse.json({
+          ...storedApp(),
+          spec: {
+            ...storedApp().spec,
+            envVariables: [
+              { name: 'HOST', value: 'example.com' },
+              { name: 'ESCAPED_REF', value: '$$(HOST)' },
+            ],
+          },
+        }),
+      ),
+      http.get(envSecretEndpoint, () =>
+        HttpResponse.json({ code: 404 }, { status: 404 }),
+      ),
+      http.post(
+        'https://cluster.test/api/v1/namespaces/podinfo/secrets',
+        async ({ request }) => {
+          migratedSecretBody = await request.json();
+          return respond(migratedSecretBody);
+        },
+      ),
+      http.put(endpoint, async ({ request }) => respond(await request.json())),
+    );
+    const escapedMigrationEdit = produce(submittedApp(), (draft) => {
+      draft.app.spec.envVariables = [
+        { name: 'HOST', value: 'example.com' },
+        { name: 'ESCAPED_REF', value: '$$(HOST)' },
+        { name: 'NEW_PASS', value: 'p@$$word' },
+      ];
+    });
+    await expect(updateApp(escapedMigrationEdit)).resolves.toEqual({
+      success: true,
+    });
+    expect(migratedSecretBody).toMatchObject({
+      data: {
+        HOST: Buffer.from('example.com').toString('base64'),
+        ESCAPED_REF: Buffer.from('$(HOST)').toString('base64'),
+        NEW_PASS: Buffer.from('p@$$word').toString('base64'),
+      },
+    });
   });
 });

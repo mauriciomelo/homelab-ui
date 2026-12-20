@@ -3,6 +3,7 @@ import type * as k8s from '@kubernetes/client-node';
 import { coreApi } from './k8s';
 import {
   APP_ENV_SECRET_LABELS,
+  ENV_SECRET_STAGING_ANNOTATION,
   envSecretName,
   isAppEnvSecretRef,
   type AppSchema,
@@ -82,6 +83,7 @@ export function buildEnvSecretBody(
   data: Record<string, string>,
   appUid?: string,
   existing?: k8s.V1Secret,
+  stagingRevision?: string | null,
 ): k8s.V1Secret {
   const secretName = envSecretName(appName);
   const existingWithoutStringData = existing
@@ -103,13 +105,21 @@ export function buildEnvSecretBody(
       ]
     : existing?.metadata?.ownerReferences;
 
+  const nextAnnotations = buildEnvSecretAnnotations(
+    existing?.metadata?.annotations,
+    stagingRevision,
+  );
+  const { annotations: _existingAnnotations, ...existingMetadata } =
+    existing?.metadata ?? {};
+  void _existingAnnotations;
+
   return {
     ...existingWithoutStringData,
     apiVersion: 'v1',
     kind: 'Secret',
     type: 'Opaque',
     metadata: {
-      ...existing?.metadata,
+      ...existingMetadata,
       name: secretName,
       namespace: appName,
       labels: {
@@ -117,10 +127,29 @@ export function buildEnvSecretBody(
         ...APP_ENV_SECRET_LABELS,
         'app.kubernetes.io/name': appName,
       },
+      ...(nextAnnotations ? { annotations: nextAnnotations } : {}),
       ...(ownerReferences ? { ownerReferences } : {}),
     },
     data,
   };
+}
+
+function buildEnvSecretAnnotations(
+  existingAnnotations: Record<string, string> | undefined,
+  stagingRevision: string | null | undefined,
+): Record<string, string> | undefined {
+  if (stagingRevision === undefined) {
+    return existingAnnotations;
+  }
+
+  const next: Record<string, string> = { ...existingAnnotations };
+  if (stagingRevision === null) {
+    delete next[ENV_SECRET_STAGING_ANNOTATION];
+    return Object.keys(next).length > 0 ? next : undefined;
+  }
+
+  next[ENV_SECRET_STAGING_ANNOTATION] = stagingRevision;
+  return next;
 }
 
 export async function deleteEnvSecretWithPreconditions(
@@ -202,11 +231,13 @@ function getHttpErrorCode(error: unknown): number | undefined {
 export async function pruneOwnedEnvSecret({
   appName,
   appUid,
+  appEnvSecretRevision,
   envVariables,
   deployment,
 }: {
   appName: string;
   appUid: string;
+  appEnvSecretRevision?: string;
   envVariables: AppSchema['spec']['envVariables'];
   deployment?: k8s.V1Deployment;
 }) {
@@ -232,6 +263,16 @@ export async function pruneOwnedEnvSecret({
     });
 
   if (!secret || !isOwnedEnvSecret(secret, appName, appUid)) {
+    return;
+  }
+
+  const secretStagingRevision =
+    secret.metadata?.annotations?.[ENV_SECRET_STAGING_ANNOTATION];
+  if (
+    secretStagingRevision &&
+    secretStagingRevision !== appEnvSecretRevision
+  ) {
+    // Secret was staged for a newer/uncommitted App update; do not prune with an older App generation.
     return;
   }
 
@@ -267,7 +308,7 @@ export async function pruneOwnedEnvSecret({
     .replaceNamespacedSecret({
       name: secretName,
       namespace: appName,
-      body: buildEnvSecretBody(appName, prunedData, appUid, secret),
+      body: buildEnvSecretBody(appName, prunedData, appUid, secret, null),
     })
     .catch((error: unknown) => {
       const code = getHttpErrorCode(error);

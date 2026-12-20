@@ -1000,5 +1000,77 @@ describe('registerAppController', () => {
 
     expect(mockCoreApiClient.replaceNamespacedSecret).not.toHaveBeenCalled();
     expect(mockCoreApiClient.deleteNamespacedSecret).not.toHaveBeenCalled();
+
+    // Newly staged Secret (staging annotation ahead of App revision) is never pruned or deleted
+    // by an older App reconciliation, and IS pruned once the matching App revision reconciles.
+    mockCoreApiClient.replaceNamespacedSecret.mockClear();
+    mockCoreApiClient.deleteNamespacedSecret.mockClear();
+    mockCoreApiClient.readNamespacedSecret.mockResolvedValue({
+      ...ownedSecret,
+      metadata: {
+        ...ownedSecret.metadata,
+        annotations: {
+          'tesselar.io/env-secret-staging': 'rev-2',
+        },
+      },
+      data: {
+        NEW_KEY: Buffer.from('staged').toString('base64'),
+      },
+    });
+
+    await appWatchCallback('MODIFIED', {
+      ...appWithNoEnvKeys,
+      metadata: {
+        ...appWithNoEnvKeys.metadata,
+        namespace: 'demo-app',
+        uid: 'app-uid-1',
+        generation: 5,
+        annotations: {
+          'tesselar.io/env-secret-revision': 'rev-1',
+        },
+      },
+      status: { observedGeneration: 4 },
+    });
+
+    expect(mockCoreApiClient.replaceNamespacedSecret).not.toHaveBeenCalled();
+    expect(mockCoreApiClient.deleteNamespacedSecret).not.toHaveBeenCalled();
+
+    // Once the App with matching revision rev-2 reconciles, stale keys ARE pruned cleanly.
+    mockCoreApiClient.readNamespacedSecret.mockResolvedValue({
+      ...ownedSecret,
+      metadata: {
+        ...ownedSecret.metadata,
+        annotations: {
+          'tesselar.io/env-secret-staging': 'rev-2',
+        },
+      },
+      data: {
+        KEEP_KEY: Buffer.from('keep').toString('base64'),
+        STALE_KEY: Buffer.from('stale').toString('base64'),
+      },
+    });
+    await appWatchCallback('MODIFIED', {
+      ...appWithOneKey,
+      metadata: {
+        ...appWithOneKey.metadata,
+        namespace: 'demo-app',
+        uid: 'app-uid-1',
+        generation: 6,
+        annotations: {
+          'tesselar.io/env-secret-revision': 'rev-2',
+        },
+      },
+      status: { observedGeneration: 5 },
+    });
+
+    expect(mockCoreApiClient.replaceNamespacedSecret).toHaveBeenCalledWith({
+      name: 'demo-app-env',
+      namespace: 'demo-app',
+      body: expect.objectContaining({
+        data: {
+          KEEP_KEY: Buffer.from('keep').toString('base64'),
+        },
+      }),
+    });
   });
 });

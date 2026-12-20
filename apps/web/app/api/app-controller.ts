@@ -24,6 +24,7 @@ import {
   networkingApi,
 } from './k8s';
 import {
+  ENV_SECRET_REVISION_ANNOTATION,
   appCrdSchema,
   appResourceSchema,
   appSchema,
@@ -592,6 +593,8 @@ async function reconcileApp(apiObj: WatchedApp) {
   await pruneOwnedEnvSecret({
     appName: name,
     appUid: uid,
+    appEnvSecretRevision:
+      app.metadata.annotations?.[ENV_SECRET_REVISION_ANNOTATION],
     envVariables: app.spec.envVariables,
     deployment: controlledDeployment,
   });
