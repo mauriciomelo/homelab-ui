@@ -3,7 +3,7 @@ import {
   additionalResourceSchema,
   deriveResourceReferences,
 } from './additional-resource-schema';
-import { appSchema, defaultAppData } from './app-schema';
+import { appInputSchema, appSchema, defaultAppData } from './app-schema';
 import {
   envSecretKeyPattern,
   envSecretName,
@@ -19,7 +19,9 @@ export const appBundleReadSchema = z.object({
   additionalResources: z.array(additionalResourceSchema),
 });
 
-export const appBundleSchema = appBundleReadSchema.superRefine((data, ctx) => {
+const appBundleInputSchema = appBundleReadSchema.extend({ app: appInputSchema });
+
+export const appBundleSchema = appBundleInputSchema.superRefine((data, ctx) => {
   validateBrokenEnvReferences(data).forEach(({ index }) => {
     ctx.addIssue({
       code: 'custom',

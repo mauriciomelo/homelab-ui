@@ -30,33 +30,37 @@ export const appStatusSchema = z.object({
   ),
   conditions: z.array(appConditionSchema),
 });
-const envVariableSchema = z
-  .object({
-    name: z
-      .string()
-      .min(1, 'Variable name is required')
-      .meta({ description: 'Environment variable name' }),
+
+const storedEnvVariableSchema = z.object({
+  name: z
+    .string()
+    .min(1, 'Variable name is required')
+    .meta({ description: 'Environment variable name' }),
+  valueFrom: z
+    .object({
+      secretKeyRef: z
+        .object({
+          name: z.string().min(1, 'Secret name is required').meta({
+            description:
+              'Secret resource name (example: "SSO" to match an AuthClient named SSO)',
+          }),
+          key: z.string().min(1, 'Secret key is required').meta({
+            description:
+              'Secret key to read (example: "client-id" or "client-secret")',
+          }),
+        })
+        .meta({ description: 'Secret key reference' }),
+    })
+    .meta({ description: 'Value sourced from a secret' }),
+});
+
+const envVariableInputSchema = storedEnvVariableSchema
+  .extend({
+    valueFrom: storedEnvVariableSchema.shape.valueFrom.optional(),
     value: z.string().optional().meta({
       description:
         'Environment variable literal value (example: "https://example.com")',
     }),
-    valueFrom: z
-      .object({
-        secretKeyRef: z
-          .object({
-            name: z.string().min(1, 'Secret name is required').meta({
-              description:
-                'Secret resource name (example: "SSO" to match an AuthClient named SSO)',
-            }),
-            key: z.string().min(1, 'Secret key is required').meta({
-              description:
-                'Secret key to read (example: "client-id" or "client-secret")',
-            }),
-          })
-          .meta({ description: 'Secret key reference' }),
-      })
-      .optional()
-      .meta({ description: 'Value sourced from a secret' }),
   })
   .superRefine((envVariable, ctx) => {
     const hasValue = envVariable.value !== undefined;
@@ -266,7 +270,7 @@ function hasPathPrefix(path: string, prefix: string) {
   return path === prefix || path.startsWith(`${prefix}/`);
 }
 
-export const appSchema = z
+export const appInputSchema = z
   .object({
     apiVersion: z.literal('tesselar.io/v1alpha1').meta({
       description: 'API version for the app resource',
@@ -340,7 +344,7 @@ export const appSchema = z
               numbers.add(port.containerPort);
             });
           }),
-        envVariables: z.array(envVariableSchema).meta({
+        envVariables: z.array(envVariableInputSchema).meta({
           description:
             'Environment variables for the app; can reference AuthClient secrets via valueFrom.secretKeyRef',
         }),
@@ -414,6 +418,18 @@ export const appSchema = z
       path: ['spec', 'health', 'check', 'port'],
     },
   );
+
+// Only editor submissions can carry new values. Cluster resources always point to Secrets.
+export const appSchema = appInputSchema.safeExtend({
+  spec: appInputSchema.shape.spec
+    .safeExtend({
+      envVariables: z.array(storedEnvVariableSchema).meta({
+        description:
+          'Environment variables sourced from app or AuthClient Secrets',
+      }),
+    })
+    .meta({ description: 'Desired state for the app resource' }),
+});
 
 export type AppSchema = z.infer<typeof appSchema>;
 export type AppSpecSchema = AppSchema['spec'];

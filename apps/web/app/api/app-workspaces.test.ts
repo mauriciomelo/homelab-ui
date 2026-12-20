@@ -12,6 +12,7 @@ import {
   baseAppBundle,
   baseAppManifest,
   basePersistentVolumeClaim,
+  storedVariable,
 } from '@/test-utils/fixtures';
 import {
   getApp,
@@ -23,6 +24,7 @@ import {
 } from './app-workspaces';
 import {
   APP_ENV_SECRET_LABELS,
+  appBundleSchema,
   ENV_SECRET_UPDATED_AT_ANNOTATION,
 } from './schemas';
 
@@ -182,7 +184,7 @@ describe('existing cluster app editing', () => {
       http.patch(deploymentEndpoint, () => HttpResponse.json({})),
     );
   });
-  it('reads and updates the App spec while migrating literal env vars into the app env Secret', async () => {
+  it('stores new editor values in the Secret and only references in the App', async () => {
     const stored = storedApp();
     let written: unknown;
     let createdSecret: unknown;
@@ -205,8 +207,9 @@ describe('existing cluster app editing', () => {
     const bundle = await getApp({ appName: 'podinfo' });
     expect(bundle.clusterResourceVersion).toBe('7');
     expect(bundle.app.spec.image).toBe('podinfo:old');
-    const edited = produce(bundle, (draft) => {
+    const edited = produce(appBundleSchema.parse(bundle), (draft) => {
       draft.app.spec.image = 'podinfo:new';
+      draft.app.spec.envVariables = [{ name: 'DB_NAME', value: 'production' }];
     });
     await expect(updateApp(edited)).resolves.toEqual({ success: true });
     expect(createdSecret).toMatchObject({
@@ -734,6 +737,30 @@ describe('existing cluster app editing', () => {
     expect(JSON.stringify(listed)).not.toContain(
       Buffer.from('top-secret-token').toString('base64'),
     );
+  });
+
+  it('preserves an empty stored value when editing the image', async () => {
+    const app = produce(storedApp(), (draft) => {
+      draft.spec.envVariables = [storedVariable('podinfo', 'OPTIONAL_TOKEN')];
+    });
+    const secret = ownedEnvSecret({ OPTIONAL_TOKEN: '' });
+    let writes = 0;
+    server.use(
+      http.get(endpoint, () => HttpResponse.json(app)),
+      http.get(envSecretEndpoint, () => HttpResponse.json(secret)),
+      http.put(envSecretEndpoint, () => {
+        writes++;
+        return HttpResponse.json(secret);
+      }),
+      http.put(endpoint, async ({ request }) => respond(await request.json())),
+    );
+
+    const current = await getApp({ appName: 'podinfo' });
+    const edit = produce(current, (draft) => {
+      draft.app.spec.image = 'podinfo:new';
+    });
+    await expect(updateApp(edit)).resolves.toEqual({ success: true });
+    expect(writes).toBe(0);
   });
 
   it('preserves untouched env vars, supports renames, rotates values, skips no-ops, and rolls the deployment on secret changes', async () => {
@@ -1751,8 +1778,7 @@ describe('existing cluster app editing', () => {
       },
     });
 
-    // 4. Rejects Kubernetes $(OTHER_VAR) expansion references before migration,
-    // and unescapes "$$" -> "$" for untouched migrated literals while keeping new values verbatim.
+    // 4. Reject expansion references and store escaped input verbatim.
     const expansionEdit = produce(submittedApp(), (draft) => {
       draft.envSecretResourceVersion = '77';
       draft.app.spec.envVariables = [
@@ -1764,46 +1790,35 @@ describe('existing cluster app editing', () => {
       'references "$(HOST)"',
     );
 
-    let migratedSecretBody: unknown;
+    let writtenSecretBody: unknown;
     server.use(
-      http.get(endpoint, () =>
-        HttpResponse.json({
-          ...storedApp(),
-          spec: {
-            ...storedApp().spec,
-            envVariables: [
-              { name: 'HOST', value: 'example.com' },
-              { name: 'ESCAPED_REF', value: '$$(HOST)' },
-            ],
-          },
-        }),
-      ),
+      http.get(endpoint, () => HttpResponse.json(storedApp())),
       http.get(envSecretEndpoint, () =>
         HttpResponse.json({ code: 404 }, { status: 404 }),
       ),
       http.post(
         'https://cluster.test/api/v1/namespaces/podinfo/secrets',
         async ({ request }) => {
-          migratedSecretBody = await request.json();
-          return respond(migratedSecretBody);
+          writtenSecretBody = await request.json();
+          return respond(writtenSecretBody);
         },
       ),
       http.put(endpoint, async ({ request }) => respond(await request.json())),
     );
-    const escapedMigrationEdit = produce(submittedApp(), (draft) => {
+    const escapedEdit = produce(submittedApp(), (draft) => {
       draft.app.spec.envVariables = [
         { name: 'HOST', value: 'example.com' },
         { name: 'ESCAPED_REF', value: '$$(HOST)' },
         { name: 'NEW_PASS', value: 'p@$$word' },
       ];
     });
-    await expect(updateApp(escapedMigrationEdit)).resolves.toEqual({
+    await expect(updateApp(escapedEdit)).resolves.toEqual({
       success: true,
     });
-    expect(migratedSecretBody).toMatchObject({
+    expect(writtenSecretBody).toMatchObject({
       data: {
         HOST: Buffer.from('example.com').toString('base64'),
-        ESCAPED_REF: Buffer.from('$(HOST)').toString('base64'),
+        ESCAPED_REF: Buffer.from('$$(HOST)').toString('base64'),
         NEW_PASS: Buffer.from('p@$$word').toString('base64'),
       },
     });

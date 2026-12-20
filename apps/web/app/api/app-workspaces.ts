@@ -8,7 +8,7 @@ import { z } from 'zod/v4';
 import crypto from 'crypto';
 import fs from 'fs';
 import YAML from 'yaml';
-import isEqual from 'lodash/isEqual';
+import isEqual from 'lodash/isEqual.js';
 import {
   buildEnvSecretBody,
   deleteEnvSecretWithPreconditions,
@@ -35,6 +35,7 @@ import {
   isValidEnvSecretKey,
   persistentVolumeClaimSchema,
   type AppBundleSchema,
+  type AppSpecSchema,
   type AdditionalResourceSchema,
   kustomizationSchema,
   namespaceSchema,
@@ -151,7 +152,7 @@ export async function getEnvVariableValues(
   return { values };
 }
 
-export async function getApp(input: unknown): Promise<AppBundleSchema> {
+export async function getApp(input: unknown) {
   const { appName: name } = z
     .object({ appName: z.string().min(1) })
     .parse(input);
@@ -186,7 +187,7 @@ export async function createApp(input: AppBundleSchema) {
     });
   if (existing !== undefined) throw new Error(`App "${name}" already exists.`);
 
-  const { nextSecretData, persistedEnvVariables } = prepareCreateEnvSecret(
+  const { nextSecretData, persistedEnvVariables } = prepareEnvSecret(
     name,
     bundle.app.spec.envVariables,
   );
@@ -309,11 +310,10 @@ export async function updateApp(input: AppBundleSchema) {
     wantsAppEnvSecret,
   });
 
-  const { nextSecretData, persistedEnvVariables } = prepareUpdateEnvSecret(
+  const { nextSecretData, persistedEnvVariables } = prepareEnvSecret(
     name,
     bundle.app.spec.envVariables,
     existingSecret?.data ?? {},
-    storedApp.spec.envVariables,
   );
 
   if (Object.keys(nextSecretData).length > 0 && !existingSecret) {
@@ -639,15 +639,9 @@ export async function readAppBundleFromDirectory(appPath: string): Promise<{
       }),
   );
 
-  const parsedBundle = appBundleSchema.parse({
-    app: appResult,
-    additionalResources,
-  });
-
-  return {
-    app: parsedBundle.app,
-    additionalResources: parsedBundle.additionalResources,
-  };
+  const bundle = { app: appResult, additionalResources };
+  appBundleSchema.parse(bundle);
+  return bundle;
 }
 
 async function getCanonicalApp(
@@ -761,121 +755,56 @@ function assertNoKubernetesEnvExpansion(
   }
 }
 
-function prepareCreateEnvSecret(
-  appName: string,
-  envVariables: AppBundleSchema['app']['spec']['envVariables'],
+function readStoredValue(
+  name: string,
+  sourceKey: string,
+  existingData?: Record<string, string>,
 ) {
-  const secretName = envSecretName(appName);
-  const nextSecretData: Record<string, string> = {};
-  const persistedEnvVariables: AppBundleSchema['app']['spec']['envVariables'] =
-    [];
-  const earlierNames = new Set<string>();
-
-  for (const envVariable of envVariables) {
-    if (envVariable.valueFrom) {
-      if (isAppEnvSecretRef(appName, envVariable.valueFrom.secretKeyRef)) {
-        throw new Error(
-          `Environment variable "${envVariable.name}" requires a value when creating an app.`,
-        );
-      }
-      persistedEnvVariables.push(envVariable);
-      earlierNames.add(envVariable.name);
-      continue;
-    }
-
-    const value = envVariable.value ?? '';
-    assertNoKubernetesEnvExpansion(envVariable.name, value, earlierNames);
-    setStringEntry(
-      nextSecretData,
-      envVariable.name,
-      Buffer.from(value, 'utf8').toString('base64'),
+  if (!existingData) {
+    throw new Error(
+      `Environment variable "${name}" requires a value when creating an app.`,
     );
-    persistedEnvVariables.push({
-      name: envVariable.name,
-      valueFrom: {
-        secretKeyRef: {
-          name: secretName,
-          key: envVariable.name,
-        },
-      },
-    });
-    earlierNames.add(envVariable.name);
   }
-
-  return { nextSecretData, persistedEnvVariables };
+  if (!hasOwnStringEntry(existingData, sourceKey)) {
+    throw new Error(
+      `Environment variable "${name}" references a missing secret key "${sourceKey}". Enter a new value or reload.`,
+    );
+  }
+  return existingData[sourceKey];
 }
 
-function prepareUpdateEnvSecret(
+function prepareEnvSecret(
   appName: string,
   envVariables: AppBundleSchema['app']['spec']['envVariables'],
-  existingData: Record<string, string>,
-  storedEnvVariables: AppBundleSchema['app']['spec']['envVariables'],
+  existingData?: Record<string, string>,
 ) {
   const secretName = envSecretName(appName);
   const nextSecretData: Record<string, string> = {};
-  const persistedEnvVariables: AppBundleSchema['app']['spec']['envVariables'] =
-    [];
+  const persistedEnvVariables: AppSpecSchema['envVariables'] = [];
   const earlierNames = new Set<string>();
-  const storedLiteralValues = new Map<string, string>();
-  for (const storedVariable of storedEnvVariables) {
-    if (!storedVariable.valueFrom && storedVariable.value !== undefined) {
-      storedLiteralValues.set(storedVariable.name, storedVariable.value);
-    }
-  }
 
-  for (const envVariable of envVariables) {
-    if (envVariable.valueFrom) {
-      if (!isAppEnvSecretRef(appName, envVariable.valueFrom.secretKeyRef)) {
-        persistedEnvVariables.push(envVariable);
-        earlierNames.add(envVariable.name);
+  for (const { name, value, valueFrom } of envVariables) {
+    let encoded: string;
+    if (valueFrom) {
+      if (!isAppEnvSecretRef(appName, valueFrom.secretKeyRef)) {
+        persistedEnvVariables.push({ name, valueFrom });
+        earlierNames.add(name);
         continue;
       }
-
-      const sourceKey = envVariable.valueFrom.secretKeyRef.key;
-      if (!hasOwnStringEntry(existingData, sourceKey)) {
-        throw new Error(
-          `Environment variable "${envVariable.name}" references a missing secret key "${sourceKey}". Enter a new value or reload.`,
-        );
+      encoded = readStoredValue(name, valueFrom.secretKeyRef.key, existingData);
+    } else {
+      if (value === undefined) {
+        throw new Error(`Environment variable "${name}" requires a value.`);
       }
-
-      setStringEntry(nextSecretData, envVariable.name, existingData[sourceKey]);
-      persistedEnvVariables.push({
-        name: envVariable.name,
-        valueFrom: {
-          secretKeyRef: {
-            name: secretName,
-            key: envVariable.name,
-          },
-        },
-      });
-      earlierNames.add(envVariable.name);
-      continue;
+      assertNoKubernetesEnvExpansion(name, value, earlierNames);
+      encoded = Buffer.from(value, 'utf8').toString('base64');
     }
-
-    const rawValue = envVariable.value ?? '';
-    assertNoKubernetesEnvExpansion(envVariable.name, rawValue, earlierNames);
-    const isUnchangedMigratedLiteral =
-      storedLiteralValues.get(envVariable.name) === rawValue;
-    // Kubernetes reduces "$$" to "$" in literal env values, whereas secretKeyRef supplies
-    // stored bytes verbatim. Preserve the original runtime value when migrating existing literals.
-    const persistedValue = isUnchangedMigratedLiteral
-      ? rawValue.replaceAll('$$', '$')
-      : rawValue;
-    setStringEntry(
-      nextSecretData,
-      envVariable.name,
-      Buffer.from(persistedValue, 'utf8').toString('base64'),
-    );
+    setStringEntry(nextSecretData, name, encoded);
     persistedEnvVariables.push({
-      name: envVariable.name,
-      valueFrom: {
-        secretKeyRef: {
-          name: secretName,
-          key: envVariable.name,
-        },
-      },
+      name,
+      valueFrom: { secretKeyRef: { name: secretName, key: name } },
     });
-    earlierNames.add(envVariable.name);
+    earlierNames.add(name);
   }
 
   return { nextSecretData, persistedEnvVariables };
@@ -1095,8 +1024,8 @@ function didAppSpecChange({
   updatedAppResult,
 }: {
   storedGeneration?: number;
-  storedSpec: AppBundleSchema['app']['spec'];
-  nextSpec: AppBundleSchema['app']['spec'];
+  storedSpec: AppSpecSchema;
+  nextSpec: AppSpecSchema;
   updatedAppResult: unknown;
 }): boolean {
   const parsedUpdated = writtenAppMetadataSchema.safeParse(updatedAppResult);

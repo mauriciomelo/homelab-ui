@@ -11,6 +11,7 @@ import {
   baseApp,
   baseAppBundle,
   baseAppManifest,
+  storedVariable,
   basePersistentVolumeClaim,
 } from '@/test-utils/fixtures';
 import { produce } from 'immer';
@@ -301,23 +302,13 @@ describe('ApplicationForm', () => {
               },
             },
           },
-          { name: 'OAUTH_PROVIDER_NAME', value: 'tesselar' },
-          {
-            name: 'OPENID_PROVIDER_URL',
-            value:
-              'https://zitadel.home.example.com/.well-known/openid-configuration',
-          },
-          {
-            name: 'OPENID_REDIRECT_URI',
-            value: 'https://openwebui.home.example.com/oauth/oidc/callback',
-          },
-          {
-            name: 'WEBUI_URL',
-            value: 'https://openwebui.home.example.com',
-          },
-          { name: 'ENABLE_OAUTH_SIGNUP', value: 'true' },
-          { name: 'ENABLE_LOGIN_FORM', value: 'false' },
-          { name: 'OAUTH_MERGE_ACCOUNTS_BY_EMAIL', value: 'true' },
+          storedVariable('openwebui', 'OAUTH_PROVIDER_NAME'),
+          storedVariable('openwebui', 'OPENID_PROVIDER_URL'),
+          storedVariable('openwebui', 'OPENID_REDIRECT_URI'),
+          storedVariable('openwebui', 'WEBUI_URL'),
+          storedVariable('openwebui', 'ENABLE_OAUTH_SIGNUP'),
+          storedVariable('openwebui', 'ENABLE_LOGIN_FORM'),
+          storedVariable('openwebui', 'OAUTH_MERGE_ACCOUNTS_BY_EMAIL'),
         ];
         app.app.spec.resources.limits = resourceLimitPreset.small.limits;
         app.app.spec.ingress = { port: { name: 'web' } };
@@ -378,7 +369,7 @@ describe('ApplicationForm', () => {
         'nginx:latest or registry.example.com/my-app:v1.0.0',
       );
       const envNameInputs = page.getByPlaceholder('VARIABLE_NAME');
-      const envValueInputs = page.getByPlaceholder('value');
+      const envValueInputs = page.getByLabelText(/^Value for /);
 
       await expect.element(nameInput).toHaveValue('openwebui');
       await expect
@@ -393,9 +384,7 @@ describe('ApplicationForm', () => {
         .element(envNameInputs.nth(1))
         .toHaveValue('OAUTH_CLIENT_SECRET');
       await expect.element(envNameInputs.nth(5)).toHaveValue('WEBUI_URL');
-      await expect
-        .element(envValueInputs.nth(3))
-        .toHaveValue('https://openwebui.home.example.com');
+      await expect.element(envValueInputs.nth(3)).toHaveValue('');
       await expect
         .poll(() => page.getByText('Client ID').elements().length)
         .toBeGreaterThan(0);
@@ -870,7 +859,7 @@ describe('ApplicationForm', () => {
             produce(baseApp, (app) => {
               app.app.metadata.name = 'test-app';
               app.app.spec.image = 'nginx:latest';
-              app.app.spec.envVariables = [{ name: 'VAR1', value: 'value1' }];
+              app.app.spec.envVariables = [storedVariable('test-app', 'VAR1')];
             }),
           ] }]);
         }),
@@ -899,7 +888,7 @@ describe('ApplicationForm', () => {
               app.app.metadata.name = 'test-app';
               app.app.spec.image = 'nginx:latest';
               app.app.spec.envVariables = [
-                { name: 'OLD_VAR', value: 'old_value' },
+                storedVariable('test-app', 'OLD_VAR'),
               ];
               app.app.spec.ingress = { port: { name: 'http' } };
             }),
@@ -923,7 +912,7 @@ describe('ApplicationForm', () => {
         'nginx:latest or registry.example.com/my-app:v1.0.0',
       );
       const nameInput = page.getByPlaceholder('VARIABLE_NAME');
-      const valueInput = page.getByPlaceholder('value');
+      const valueInput = page.getByLabelText('Value for NEW_VAR');
 
       await expect
         .element(page.getByRole('button', { name: /Web Port/ }).nth(0))
@@ -982,7 +971,7 @@ describe('ApplicationForm', () => {
           },
         ];
         app.app.spec.envVariables = [
-          { name: 'OAUTH_CLIENT_SECRET', value: 'placeholder' },
+          storedVariable('auth-secret-app', 'OAUTH_CLIENT_SECRET'),
         ];
         app.app.spec.ingress = { port: { name: 'http' } };
       });
@@ -1285,7 +1274,6 @@ describe('ApplicationForm', () => {
             produce(baseApp, (app) => {
               app.app.metadata.name = 'locked-app';
               app.app.spec.image = 'nginx:latest';
-              app.app.spec.envVariables = [{ name: 'VAR', value: 'val' }];
             }),
           ] }]);
         }),
@@ -1311,9 +1299,9 @@ describe('ApplicationForm', () => {
               app.app.metadata.name = 'test-app';
               app.app.spec.image = 'nginx:latest';
               app.app.spec.envVariables = [
-                { name: 'VAR1', value: 'value1' },
-                { name: 'VAR2', value: 'value2' },
-                { name: 'VAR3', value: 'value3' },
+                storedVariable('test-app', 'VAR1'),
+                storedVariable('test-app', 'VAR2'),
+                storedVariable('test-app', 'VAR3'),
               ];
             }),
           ] }]);
@@ -1326,17 +1314,17 @@ describe('ApplicationForm', () => {
       await user.click(page.getByText('test-app'));
 
       const nameInputs = page.getByPlaceholder('VARIABLE_NAME').elements();
-      const valueInputs = page.getByPlaceholder('value').elements();
+      const valueInputs = page.getByLabelText(/^Value for VAR/).elements();
 
       await expect.poll(() => nameInputs.length).toBe(3);
       await expect.poll(() => valueInputs.length).toBe(3);
 
       await expect.element(nameInputs[0]).toHaveValue('VAR1');
-      await expect.element(valueInputs[0]).toHaveValue('value1');
+      await expect.element(valueInputs[0]).toHaveValue('');
       await expect.element(nameInputs[1]).toHaveValue('VAR2');
-      await expect.element(valueInputs[1]).toHaveValue('value2');
+      await expect.element(valueInputs[1]).toHaveValue('');
       await expect.element(nameInputs[2]).toHaveValue('VAR3');
-      await expect.element(valueInputs[2]).toHaveValue('value3');
+      await expect.element(valueInputs[2]).toHaveValue('');
     });
 
     test('displays validation error when port names are not unique', async ({
