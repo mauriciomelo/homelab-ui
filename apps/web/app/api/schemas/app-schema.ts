@@ -9,6 +9,7 @@ import {
 import { APP_STATUS } from '@/app/constants';
 import { z } from 'zod';
 
+import { ingressAuthenticationSchema } from './ingress-authentication';
 import { jsonValueSchema } from './json-value-schema';
 
 const appConditionSchema = z.object({
@@ -358,6 +359,7 @@ export const appSchema = z
           .meta({ description: 'Compute resource settings' }),
         ingress: z
           .object({
+            authentication: ingressAuthenticationSchema.optional(),
             port: z
               .object({
                 name: z

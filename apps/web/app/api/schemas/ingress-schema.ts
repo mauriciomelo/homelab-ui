@@ -8,6 +8,8 @@ export const ingressSchema = z.object({
     annotations: z.record(z.string(), z.string()),
   }),
   spec: z.object({
+    ingressClassName: z.string().optional(),
+    tls: z.array(z.object({ hosts: z.array(z.string()) })).optional(),
     rules: z.array(
       z.object({
         host: z.string().optional(),

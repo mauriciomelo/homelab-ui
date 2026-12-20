@@ -1,6 +1,10 @@
 import * as z from 'zod';
 
-import { AdditionalResourceSchema, AppBundleSchema, AppSchema } from './schemas';
+import {
+  AdditionalResourceSchema,
+  AppBundleSchema,
+  AppSchema,
+} from './schemas';
 import {
   deploymentSchema,
   ingressSchema,
@@ -38,12 +42,57 @@ const HEALTH_DEFAULTS = {
 export type AppManifests = {
   deployment: z.infer<typeof deploymentSchema>;
   ingress: z.infer<typeof ingressSchema>;
+  exceptionRoute?: ReturnType<typeof buildExceptionRoute>;
   service: z.infer<typeof serviceSchema>;
   namespace: z.infer<typeof namespaceSchema>;
   additionalResources: AdditionalResourceSchema[];
 };
 
-export function toManifests(app: AppSchema): AppManifests {
+export const exceptionMarker = 'tesselar.io/has-auth-exceptions';
+export const exceptionRouteName = (name: string) => name + '-auth-exceptions';
+
+function buildExceptionRoute(app: AppSchema, host: string) {
+  const { authentication, port } = app.spec.ingress;
+  if (!authentication?.enabled || !authentication.exceptions?.length) return;
+
+  return {
+    apiVersion: 'traefik.io/v1alpha1',
+    kind: 'IngressRoute',
+    metadata: { name: exceptionRouteName(app.metadata.name) },
+    spec: {
+      entryPoints: ['websecure'],
+      tls: {},
+      routes: authentication.exceptions.map(({ method, path }) => ({
+        kind: 'Rule',
+        match: `Host(\`${host}\`) && Path(\`${path}\`) && Method(\`${method}\`)`,
+        priority: 200,
+        services: [{ name: app.metadata.name, port: port.name }],
+      })),
+    },
+  };
+}
+
+export function toManifests(
+  app: AppSchema,
+  domain = '${DOMAIN}',
+  middleware = 'tesselar-system-shared-login@kubernetescrd',
+): AppManifests {
+  const host = `${app.metadata.name}.${domain}`;
+  const protectedHost = app.spec.ingress.authentication?.enabled;
+  if (protectedHost) {
+    // Traefik treats braces and backticks as syntax even inside matchers.
+    z.string()
+      .regex(/^[a-z0-9-]+$/)
+      .parse(app.metadata.name);
+    if (domain !== '${DOMAIN}')
+      z.string()
+        .regex(/^[a-z0-9.-]+$/)
+        .parse(domain);
+    z.string()
+      .regex(/^[a-z0-9.-]+@kubernetescrd$/)
+      .parse(middleware);
+  }
+  const exceptionRoute = buildExceptionRoute(app, host);
   const healthProbes = app.spec.health
     ? buildHealthProbes(app.spec.health.check)
     : {};
@@ -95,12 +144,23 @@ export function toManifests(app: AppSchema): AppManifests {
     kind: 'Ingress' as const,
     metadata: {
       name: app.metadata.name,
-      annotations: {},
+      annotations: protectedHost
+        ? {
+            'traefik.ingress.kubernetes.io/router.entrypoints': 'websecure',
+            'traefik.ingress.kubernetes.io/router.middlewares': middleware,
+            'traefik.ingress.kubernetes.io/router.priority': '100',
+            ...(exceptionRoute && { [exceptionMarker]: 'true' }),
+          }
+        : {},
     },
     spec: {
+      ...(protectedHost && {
+        ingressClassName: 'traefik',
+        tls: [{ hosts: [host] }],
+      }),
       rules: [
         {
-          host: `${app.metadata.name}.\${DOMAIN}`,
+          host,
           http: {
             paths: [
               {
@@ -154,6 +214,7 @@ export function toManifests(app: AppSchema): AppManifests {
   return {
     deployment,
     ingress,
+    exceptionRoute,
     service,
     namespace,
     additionalResources: [],

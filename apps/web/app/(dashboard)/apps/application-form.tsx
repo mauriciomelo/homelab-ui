@@ -27,6 +27,7 @@ import { ResourceLimitsField } from './form-sections/resource-limits-field';
 import { PersistentVolumeClaimCard } from './persistent-volume-claim-card';
 import { VolumeMountsSection } from './form-sections/volume-mounts-section';
 import { AppBasicsSection } from './form-sections/app-basics-section';
+import { AuthenticationSection } from './form-sections/authentication-section';
 import { PortsSection } from './form-sections/ports-section';
 import { HealthCheckSection } from './form-sections/health-check-section';
 import { EnvironmentVariablesSection } from './form-sections/environment-variables-section';
@@ -223,6 +224,8 @@ export function ApplicationForm(
         onRemove={handleRemovePort}
         setValue={form.setValue}
       />
+
+      <AuthenticationSection />
 
       <HealthCheckSection
         healthLens={appSpecLens.focus('health')}
