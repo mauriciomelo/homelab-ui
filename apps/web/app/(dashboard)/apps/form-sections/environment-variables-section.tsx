@@ -265,6 +265,7 @@ function useEnvSecretRowActions({
   allRevealed,
   revealAllToken,
   sharedRevealedValues,
+  onRowHidden,
 }: {
   appName: string;
   storedKey?: string;
@@ -274,6 +275,7 @@ function useEnvSecretRowActions({
   allRevealed: boolean;
   revealAllToken: number;
   sharedRevealedValues: Record<string, string>;
+  onRowHidden: () => void;
 }) {
   const editVersionRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -346,6 +348,8 @@ function useEnvSecretRowActions({
   const handleToggleReveal = async () => {
     setFetchError(null);
     if (isRowRevealed) {
+      editVersionRef.current += 1;
+      onRowHidden();
       setIsRowRevealed(false);
       setRevealedValue(null);
       return;
@@ -647,6 +651,7 @@ function EnvVariableRow({
     allRevealed,
     revealAllToken,
     sharedRevealedValues,
+    onRowHidden: onRowEdited,
   });
 
   const handleValueTextChange = (

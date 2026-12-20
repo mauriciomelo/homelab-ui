@@ -12,6 +12,21 @@ export const appNamePattern =
 
 export const envSecretKeyPattern = /^[-._a-zA-Z0-9]+$/;
 
+// @kubernetes/client-node's ObjectSerializer builds plain objects for Secret.data
+// maps and silently drops "__proto__" during serialization/deserialization.
+export const reservedEnvSecretKeys: ReadonlySet<string> = new Set([
+  '__proto__',
+]);
+
+export function isValidEnvSecretKey(key: string) {
+  return (
+    key.length > 0 &&
+    key.length <= 253 &&
+    envSecretKeyPattern.test(key) &&
+    !reservedEnvSecretKeys.has(key)
+  );
+}
+
 export function envSecretName(appName: string) {
   return `${appName}${ENV_SECRET_SUFFIX}`;
 }

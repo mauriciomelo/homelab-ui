@@ -1978,4 +1978,89 @@ describe('secret-by-default environment variables', () => {
     expect(submitted?.envSecretResourceVersion).toBe('28');
     expect(submitted?.app.spec.image).toBe('fit:dropped');
   });
+
+  test('cancels a pending Reveal all when an individual row is hidden', async ({
+    worker,
+  }) => {
+    let resolveRevealAll: ((value: Response) => void) | undefined;
+    const app = produce(baseApp, (draft) => {
+      draft.app.metadata.name = 'fit-dev';
+      draft.clusterResourceVersion = '11';
+      draft.envSecretResourceVersion = '22';
+      draft.app.spec.envVariables = [
+        {
+          name: 'HEALTH_WEBHOOK_TOKEN',
+          valueFrom: {
+            secretKeyRef: {
+              name: 'fit-dev-env',
+              key: 'HEALTH_WEBHOOK_TOKEN',
+            },
+          },
+        },
+        {
+          name: 'TZ',
+          valueFrom: {
+            secretKeyRef: {
+              name: 'fit-dev-env',
+              key: 'TZ',
+            },
+          },
+        },
+      ];
+    });
+
+    worker.use(
+      http.post('*/api/app/rpc/apps/watchApps', () =>
+        orpcEventStreamResponse([[app]]),
+      ),
+      http.post('*/api/app/rpc/apps/getEnvVariableValue', () =>
+        orpcJsonResponse({ value: 'live-webhook-token' }),
+      ),
+      http.post('*/api/app/rpc/apps/getEnvVariableValues', () => {
+        return new Promise<Response>((resolve) => {
+          resolveRevealAll = resolve;
+        });
+      }),
+    );
+
+    const user = userEvent.setup();
+    await renderWithProviders(<Apps />);
+    await user.click(page.getByText('fit-dev', { exact: true }));
+
+    const tokenInput = page.getByLabelText('Value for HEALTH_WEBHOOK_TOKEN');
+    const tzInput = page.getByLabelText('Value for TZ');
+
+    // Reveal one row first
+    await user.click(
+      page.getByRole('button', {
+        name: 'Reveal value for HEALTH_WEBHOOK_TOKEN',
+      }),
+    );
+    await expect.element(tokenInput).toHaveAttribute('type', 'text');
+    await expect.element(tokenInput).toHaveValue('live-webhook-token');
+
+    // Start Reveal all (deferred), then hide that row before the bulk response resolves
+    await user.click(page.getByRole('button', { name: 'Reveal all' }));
+    await user.click(
+      page.getByRole('button', { name: 'Hide value for HEALTH_WEBHOOK_TOKEN' }),
+    );
+    await expect.element(tokenInput).toHaveAttribute('type', 'password');
+
+    // Resolving the stale bulk request must NOT re-reveal the hidden row
+    resolveRevealAll?.(
+      orpcJsonResponse({
+        values: {
+          HEALTH_WEBHOOK_TOKEN: 'live-webhook-token',
+          TZ: 'America/Recife',
+        },
+      }),
+    );
+    await expect
+      .poll(() =>
+        page.getByRole('button', { name: 'Reveal all' }).element().hasAttribute('disabled'),
+      )
+      .toBe(false);
+    await expect.element(tokenInput).toHaveAttribute('type', 'password');
+    await expect.element(tzInput).toHaveAttribute('type', 'password');
+  });
 });

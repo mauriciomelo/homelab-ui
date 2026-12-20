@@ -8,6 +8,8 @@ import {
   envSecretKeyPattern,
   envSecretName,
   isAppEnvSecretRef,
+  isValidEnvSecretKey,
+  reservedEnvSecretKeys,
 } from './env-secret';
 
 export const appBundleReadSchema = z.object({
@@ -83,11 +85,7 @@ function validateBrokenEnvReferences(data: AppBundleSchema) {
     const secretKeyRef = envVariable.valueFrom.secretKeyRef;
 
     if (isAppEnvSecretRef(appName, secretKeyRef)) {
-      if (
-        !secretKeyRef.key ||
-        secretKeyRef.key.length > 253 ||
-        !envSecretKeyPattern.test(secretKeyRef.key)
-      ) {
+      if (!isValidEnvSecretKey(secretKeyRef.key)) {
         return [{ index, secretName: secretKeyRef.name }];
       }
       return [];
@@ -137,6 +135,15 @@ function validateInvalidEnvSecretKeys(data: AppBundleSchema) {
         {
           index,
           message: 'Variable name must be 253 characters or fewer',
+        },
+      ];
+    }
+
+    if (reservedEnvSecretKeys.has(envVariable.name)) {
+      return [
+        {
+          index,
+          message: `Variable name "${envVariable.name}" is not supported`,
         },
       ];
     }

@@ -283,6 +283,7 @@ describe('existing cluster app editing', () => {
         'https://cluster.test/api/v1/namespaces/podinfo/secrets',
         async ({ request }) => respond(await request.json()),
       ),
+      http.delete(envSecretEndpoint, () => HttpResponse.json({})),
       http.put(endpoint, () =>
         HttpResponse.json(
           {
@@ -830,9 +831,12 @@ describe('existing cluster app editing', () => {
     });
 
     await expect(updateApp(rotatedEdit)).resolves.toEqual({ success: true });
-    // Phase 1 adds new keys while preserving old keys; Phase 2 prunes old keys after App PUT.
+    // Phase 1 adds new keys while preserving old keys; Phase 2 prunes old keys after App PUT
+    // because the live Deployment in this test does not reference the removed keys.
     expect(secretPutCount).toBe(2);
-    expect(deploymentPatchCount).toBe(1);
+    // Spec changed (renaming/adding keys), so app-controller handles the Deployment rollout
+    // instead of updateApp patching the old Deployment directly.
+    expect(deploymentPatchCount).toBe(0);
     expect(writtenSecret).toMatchObject({
       data: {
         KEEP_KEY: Buffer.from('keep-val').toString('base64'),
@@ -876,6 +880,38 @@ describe('existing cluster app editing', () => {
         ],
       },
     });
+
+    // A secret-value-only rotation (unchanged App.spec) triggers a single direct Deployment rollout.
+    const secretOnlyStored = {
+      ...storedApp(),
+      spec: {
+        ...submittedApp().app.spec,
+        envVariables: [
+          {
+            name: 'ROTATE_KEY',
+            valueFrom: {
+              secretKeyRef: { name: 'podinfo-env', key: 'ROTATE_KEY' },
+            },
+          },
+        ],
+      },
+    };
+    server.use(
+      http.get(endpoint, () => HttpResponse.json(secretOnlyStored)),
+      http.get(envSecretEndpoint, () =>
+        HttpResponse.json(ownedEnvSecret({ ROTATE_KEY: 'old-val' }, '31')),
+      ),
+    );
+    const secretValueOnlyEdit = produce(submittedApp(), (draft) => {
+      draft.envSecretResourceVersion = '31';
+      draft.app.spec.envVariables = [
+        { name: 'ROTATE_KEY', value: 'rotated-only' },
+      ];
+    });
+    await expect(updateApp(secretValueOnlyEdit)).resolves.toEqual({
+      success: true,
+    });
+    expect(deploymentPatchCount).toBe(1);
   });
 
   it('rejects stale envSecretResourceVersion, unmanaged secrets, AuthClient collisions, and pre-existing secrets on createApp', async () => {
@@ -980,13 +1016,37 @@ describe('existing cluster app editing', () => {
   });
 
   it('reveals single and all owned app env Secret values while rejecting AuthClient, unmanaged, terminating, and non-Opaque secrets', async () => {
+    const storedWithEnvRefs = {
+      ...storedApp(),
+      spec: {
+        ...storedApp().spec,
+        envVariables: [
+          {
+            name: 'HEALTH_WEBHOOK_TOKEN',
+            valueFrom: {
+              secretKeyRef: {
+                name: 'podinfo-env',
+                key: 'HEALTH_WEBHOOK_TOKEN',
+              },
+            },
+          },
+          {
+            name: 'TZ',
+            valueFrom: {
+              secretKeyRef: { name: 'podinfo-env', key: 'TZ' },
+            },
+          },
+        ],
+      },
+    };
     server.use(
-      http.get(endpoint, () => HttpResponse.json(storedApp())),
+      http.get(endpoint, () => HttpResponse.json(storedWithEnvRefs)),
       http.get(envSecretEndpoint, () =>
         HttpResponse.json(
           ownedEnvSecret({
             HEALTH_WEBHOOK_TOKEN: 'super-secret-value',
             TZ: 'America/Recife',
+            UNREFERENCED_PENDING_PRUNE: 'should-not-leak',
           }),
         ),
       ),
@@ -1007,6 +1067,13 @@ describe('existing cluster app editing', () => {
         TZ: 'America/Recife',
       },
     });
+
+    await expect(
+      getEnvVariableValue({
+        appName: 'podinfo',
+        key: 'UNREFERENCED_PENDING_PRUNE',
+      }),
+    ).rejects.toThrow('was not found');
 
     await expect(
       getEnvVariableValue({ appName: 'podinfo', key: 'MISSING' }),
@@ -1258,6 +1325,17 @@ describe('existing cluster app editing', () => {
               [ENV_SECRET_UPDATED_AT_ANNOTATION]: '2026-12-20T18:00:00.000Z',
             },
           },
+          spec: {
+            ...submittedApp().app.spec,
+            envVariables: [
+              {
+                name: 'KEY',
+                valueFrom: {
+                  secretKeyRef: { name: 'podinfo-env', key: 'KEY' },
+                },
+              },
+            ],
+          },
         }),
       ),
       http.get(envSecretEndpoint, () => HttpResponse.json(storedSecret)),
@@ -1306,5 +1384,316 @@ describe('existing cluster app editing', () => {
 
     await expect(updateApp(noOpBundle)).resolves.toEqual({ success: true });
     expect(patchCount).toBe(1);
+  });
+
+  it('does not roll back the live Secret when an ambiguous 500 error occurs after App create or update persisted', async () => {
+    let createExists = false;
+    let deletedOnCreate = false;
+
+    server.use(
+      http.get(endpoint, () =>
+        createExists
+          ? HttpResponse.json(storedApp())
+          : HttpResponse.json({ code: 404 }, { status: 404 }),
+      ),
+      http.get('https://cluster.test/api/v1/namespaces/podinfo', () =>
+        HttpResponse.json({ metadata: { name: 'podinfo' } }),
+      ),
+      http.post(
+        'https://cluster.test/api/v1/namespaces/podinfo/secrets',
+        async ({ request }) => {
+          const parsed: unknown = await request.json();
+          const record =
+            typeof parsed === 'object' && parsed !== null ? parsed : {};
+          return respond({
+            ...record,
+            metadata: {
+              name: 'podinfo-env',
+              namespace: 'podinfo',
+              uid: 'created-sec-uid',
+              resourceVersion: '1',
+            },
+          });
+        },
+      ),
+      http.post(
+        'https://cluster.test/apis/tesselar.io/v1alpha1/namespaces/podinfo/apps',
+        () => {
+          createExists = true;
+          return HttpResponse.json(
+            { code: 500, message: 'connection reset after commit' },
+            { status: 500 },
+          );
+        },
+      ),
+      http.delete(envSecretEndpoint, () => {
+        deletedOnCreate = true;
+        return HttpResponse.json({});
+      }),
+    );
+
+    const freshCreate = produce(submittedApp(), (draft) => {
+      delete draft.clusterResourceVersion;
+    });
+    await expect(createApp(freshCreate)).rejects.toThrow();
+    expect(deletedOnCreate).toBe(false);
+
+    // Same for updateApp: PUT commits (resourceVersion advances) but response returns 500.
+    let currentAppRv = '7';
+    const secretPuts: unknown[] = [];
+    server.use(
+      http.get(endpoint, () =>
+        HttpResponse.json({
+          ...storedApp(),
+          metadata: { ...storedApp().metadata, resourceVersion: currentAppRv },
+        }),
+      ),
+      http.get(envSecretEndpoint, () =>
+        HttpResponse.json(ownedEnvSecret({ OLD_KEY: 'old-val' }, '55')),
+      ),
+      http.put(envSecretEndpoint, async ({ request }) => {
+        const body: unknown = await request.json();
+        secretPuts.push(body);
+        return respond(body);
+      }),
+      http.put(endpoint, () => {
+        currentAppRv = '8';
+        return HttpResponse.json(
+          { code: 500, message: 'lost response after commit' },
+          { status: 500 },
+        );
+      }),
+    );
+
+    const renameEdit = produce(submittedApp(), (draft) => {
+      draft.envSecretResourceVersion = '55';
+      draft.app.spec.envVariables = [
+        {
+          name: 'NEW_KEY',
+          valueFrom: { secretKeyRef: { name: 'podinfo-env', key: 'OLD_KEY' } },
+        },
+      ];
+    });
+    await expect(updateApp(renameEdit)).rejects.toThrow();
+    // Phase 1 staged NEW_KEY; ambiguous 500 with advanced RV must NOT roll back.
+    expect(secretPuts).toHaveLength(1);
+  });
+
+  it('strips last-applied-configuration on create and when removing all env vars, allows editing apps with unmanaged secrets when unused, defers pruning while Deployment still references old keys, preserves owner-attach RV, handles __proto__ keys, and rejects Kubernetes env expansion references', async () => {
+    // 1. createApp strips last-applied-configuration and preserves original secret RV on owner attach
+    let createdAppBody: unknown;
+    let ownerAttachBody: unknown;
+    server.use(
+      http.get(endpoint, () =>
+        HttpResponse.json({ code: 404 }, { status: 404 }),
+      ),
+      http.get('https://cluster.test/api/v1/namespaces/podinfo', () =>
+        HttpResponse.json({ metadata: { name: 'podinfo' } }),
+      ),
+      http.post(
+        'https://cluster.test/api/v1/namespaces/podinfo/secrets',
+        async ({ request }) => {
+          const parsed: unknown = await request.json();
+          const record =
+            typeof parsed === 'object' && parsed !== null ? parsed : {};
+          return respond({
+            ...record,
+            metadata: {
+              name: 'podinfo-env',
+              namespace: 'podinfo',
+              uid: 'sec-uid-1',
+              resourceVersion: '101',
+            },
+          });
+        },
+      ),
+      http.get(envSecretEndpoint, () =>
+        HttpResponse.json({ code: 404 }, { status: 404 }),
+      ),
+      http.post(
+        'https://cluster.test/apis/tesselar.io/v1alpha1/namespaces/podinfo/apps',
+        async ({ request }) => {
+          createdAppBody = await request.json();
+          const record =
+            typeof createdAppBody === 'object' && createdAppBody !== null
+              ? createdAppBody
+              : {};
+          return respond({
+            ...record,
+            metadata: { name: 'podinfo', namespace: 'podinfo', uid: 'new-uid' },
+          });
+        },
+      ),
+      http.put(envSecretEndpoint, async ({ request }) => {
+        ownerAttachBody = await request.json();
+        return respond(ownerAttachBody);
+      }),
+    );
+
+    const createWithLastAppliedAndConstructor = produce(
+      submittedApp(),
+      (draft) => {
+        delete draft.clusterResourceVersion;
+        draft.app.metadata.annotations = {
+          'kubectl.kubernetes.io/last-applied-configuration':
+            '{"secret":"leak"}',
+          'custom.io/keep': 'yes',
+        };
+        draft.app.spec.envVariables = [
+          { name: 'constructor', value: 'ctor-val' },
+        ];
+      },
+    );
+
+    await expect(
+      createApp(createWithLastAppliedAndConstructor),
+    ).resolves.toEqual({
+      success: true,
+    });
+    expect(JSON.stringify(createdAppBody)).not.toContain(
+      'last-applied-configuration',
+    );
+    expect(createdAppBody).toMatchObject({
+      metadata: { annotations: { 'custom.io/keep': 'yes' } },
+    });
+    expect(ownerAttachBody).toMatchObject({
+      metadata: { resourceVersion: '101' },
+      data: {
+        constructor: Buffer.from('ctor-val').toString('base64'),
+      },
+    });
+
+    // Rejects __proto__ explicitly instead of letting @kubernetes/client-node drop it silently.
+    const createWithProto = produce(submittedApp(), (draft) => {
+      delete draft.clusterResourceVersion;
+      draft.app.spec.envVariables = [{ name: '__proto__', value: 'proto-val' }];
+    });
+    await expect(createApp(createWithProto)).rejects.toMatchObject({
+      issues: [
+        expect.objectContaining({
+          message: 'Variable name "__proto__" is not supported',
+        }),
+      ],
+    });
+    await expect(
+      getEnvVariableValue({ appName: 'podinfo', key: '__proto__' }),
+    ).rejects.toThrow('Invalid environment variable key');
+
+    // 2. Unmanaged <app>-env Secret does not block editing an App that uses no <app>-env vars,
+    // and last-applied-configuration is stripped even when clearing all env vars.
+    let updatedAppWithoutEnv: unknown;
+    server.use(
+      http.get(endpoint, () =>
+        HttpResponse.json({
+          ...storedApp(),
+          metadata: {
+            ...storedApp().metadata,
+            annotations: {
+              'kubectl.kubernetes.io/last-applied-configuration':
+                '{"spec":{"envVariables":[{"name":"LEAK","value":"plain"}]}}',
+            },
+          },
+        }),
+      ),
+      http.get(envSecretEndpoint, () =>
+        HttpResponse.json({
+          apiVersion: 'v1',
+          kind: 'Secret',
+          type: 'Opaque',
+          metadata: {
+            name: 'podinfo-env',
+            namespace: 'podinfo',
+            resourceVersion: '10',
+          },
+          data: { EXT: Buffer.from('ext').toString('base64') },
+        }),
+      ),
+      http.put(endpoint, async ({ request }) => {
+        updatedAppWithoutEnv = await request.json();
+        return respond(updatedAppWithoutEnv);
+      }),
+    );
+
+    const noAppEnvEdit = produce(submittedApp(), (draft) => {
+      draft.app.spec.envVariables = [];
+    });
+    await expect(updateApp(noAppEnvEdit)).resolves.toEqual({ success: true });
+    expect(JSON.stringify(updatedAppWithoutEnv)).not.toContain(
+      'last-applied-configuration',
+    );
+
+    // 3. Defers pruning when live Deployment still references removed/renamed keys.
+    const stagedPuts: unknown[] = [];
+    server.use(
+      http.get(endpoint, () => HttpResponse.json(storedApp())),
+      http.get(envSecretEndpoint, () =>
+        HttpResponse.json(ownedEnvSecret({ OLD_KEY: 'v1' }, '77')),
+      ),
+      http.put(envSecretEndpoint, async ({ request }) => {
+        const body: unknown = await request.json();
+        stagedPuts.push(body);
+        return respond(body);
+      }),
+      http.put(endpoint, async ({ request }) => respond(await request.json())),
+      http.get(deploymentEndpoint, () =>
+        HttpResponse.json({
+          apiVersion: 'apps/v1',
+          kind: 'Deployment',
+          metadata: { name: 'podinfo', namespace: 'podinfo' },
+          spec: {
+            template: {
+              metadata: { labels: { app: 'podinfo' } },
+              spec: {
+                containers: [
+                  {
+                    name: 'podinfo',
+                    env: [
+                      {
+                        name: 'OLD_KEY',
+                        valueFrom: {
+                          secretKeyRef: { name: 'podinfo-env', key: 'OLD_KEY' },
+                        },
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        }),
+      ),
+    );
+    const deferredPruneEdit = produce(submittedApp(), (draft) => {
+      draft.envSecretResourceVersion = '77';
+      draft.app.spec.envVariables = [
+        {
+          name: 'NEW_KEY',
+          valueFrom: { secretKeyRef: { name: 'podinfo-env', key: 'OLD_KEY' } },
+        },
+      ];
+    });
+    await expect(updateApp(deferredPruneEdit)).resolves.toEqual({
+      success: true,
+    });
+    // Only Phase 1 ran (keeping OLD_KEY alongside NEW_KEY); Phase 2 prune is deferred to app-controller.
+    expect(stagedPuts).toHaveLength(1);
+    expect(stagedPuts[0]).toMatchObject({
+      data: {
+        OLD_KEY: Buffer.from('v1').toString('base64'),
+        NEW_KEY: Buffer.from('v1').toString('base64'),
+      },
+    });
+
+    // 4. Rejects Kubernetes $(OTHER_VAR) expansion references before migration.
+    const expansionEdit = produce(submittedApp(), (draft) => {
+      draft.envSecretResourceVersion = '77';
+      draft.app.spec.envVariables = [
+        { name: 'HOST', value: 'example.com' },
+        { name: 'BASE_URL', value: 'https://$(HOST)/api' },
+      ];
+    });
+    await expect(updateApp(expansionEdit)).rejects.toThrow(
+      'references "$(HOST)"',
+    );
   });
 });
