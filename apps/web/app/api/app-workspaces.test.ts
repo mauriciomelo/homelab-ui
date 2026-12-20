@@ -751,8 +751,41 @@ describe('existing cluster app editing', () => {
     let writtenSecret: unknown;
     let writtenApp: unknown;
 
+    const storedWithFourKeys = {
+      ...storedApp(),
+      spec: {
+        ...storedApp().spec,
+        envVariables: [
+          {
+            name: 'KEEP_KEY',
+            valueFrom: {
+              secretKeyRef: { name: 'podinfo-env', key: 'KEEP_KEY' },
+            },
+          },
+          {
+            name: 'RENAME_OLD',
+            valueFrom: {
+              secretKeyRef: { name: 'podinfo-env', key: 'RENAME_OLD' },
+            },
+          },
+          {
+            name: 'ROTATE_KEY',
+            valueFrom: {
+              secretKeyRef: { name: 'podinfo-env', key: 'ROTATE_KEY' },
+            },
+          },
+          {
+            name: 'DELETE_KEY',
+            valueFrom: {
+              secretKeyRef: { name: 'podinfo-env', key: 'DELETE_KEY' },
+            },
+          },
+        ],
+      },
+    };
+
     server.use(
-      http.get(endpoint, () => HttpResponse.json(storedApp())),
+      http.get(endpoint, () => HttpResponse.json(storedWithFourKeys)),
       http.get(envSecretEndpoint, () => HttpResponse.json(storedSecret)),
       http.put(envSecretEndpoint, async ({ request }) => {
         secretPutCount += 1;
@@ -1772,6 +1805,82 @@ describe('existing cluster app editing', () => {
         HOST: Buffer.from('example.com').toString('base64'),
         ESCAPED_REF: Buffer.from('$(HOST)').toString('base64'),
         NEW_PASS: Buffer.from('p@$$word').toString('base64'),
+      },
+    });
+
+    // 5. Preserves revision annotation through finalization AND mints a fresh revision
+    // when restoring a recently removed key with identical bytes before deferred cleanup finishes.
+    const revisionPuts: unknown[] = [];
+    let restoredAppBody: unknown;
+    const secretBeforeRestore = {
+      ...ownedEnvSecret({ KEEP_A: 'a', RESTORED_B: 'b' }, '88'),
+      metadata: {
+        ...ownedEnvSecret({ KEEP_A: 'a', RESTORED_B: 'b' }, '88').metadata,
+        annotations: {
+          'tesselar.io/env-secret-revision': 'rev-old',
+        },
+      },
+    };
+    server.use(
+      http.get(endpoint, () =>
+        HttpResponse.json({
+          ...storedApp(),
+          metadata: {
+            ...storedApp().metadata,
+            annotations: { 'tesselar.io/env-secret-revision': 'rev-old' },
+          },
+          spec: {
+            ...storedApp().spec,
+            // RESTORED_B was already removed from App.spec while still present in Secret data
+            envVariables: [
+              {
+                name: 'KEEP_A',
+                valueFrom: {
+                  secretKeyRef: { name: 'podinfo-env', key: 'KEEP_A' },
+                },
+              },
+            ],
+          },
+        }),
+      ),
+      http.get(envSecretEndpoint, () => HttpResponse.json(secretBeforeRestore)),
+      http.put(envSecretEndpoint, async ({ request }) => {
+        const body: unknown = await request.json();
+        revisionPuts.push(body);
+        return respond(body);
+      }),
+      http.put(endpoint, async ({ request }) => {
+        restoredAppBody = await request.json();
+        return respond(restoredAppBody);
+      }),
+      http.get(deploymentEndpoint, () =>
+        HttpResponse.json({ code: 404 }, { status: 404 }),
+      ),
+    );
+    const restoreSameBytesEdit = produce(submittedApp(), (draft) => {
+      draft.envSecretResourceVersion = '88';
+      draft.app.spec.envVariables = [
+        {
+          name: 'KEEP_A',
+          valueFrom: { secretKeyRef: { name: 'podinfo-env', key: 'KEEP_A' } },
+        },
+        { name: 'RESTORED_B', value: 'b' },
+      ];
+    });
+    await expect(updateApp(restoreSameBytesEdit)).resolves.toEqual({
+      success: true,
+    });
+    expect(revisionPuts).toHaveLength(1);
+    const secretRevMatch = JSON.stringify(revisionPuts[0]).match(
+      /"tesselar\.io\/env-secret-revision":"([^"]+)"/,
+    );
+    expect(secretRevMatch?.[1]).toBeTruthy();
+    expect(secretRevMatch?.[1]).not.toBe('rev-old');
+    expect(restoredAppBody).toMatchObject({
+      metadata: {
+        annotations: {
+          'tesselar.io/env-secret-revision': secretRevMatch?.[1],
+        },
       },
     });
   });

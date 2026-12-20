@@ -3,7 +3,7 @@ import type * as k8s from '@kubernetes/client-node';
 import { coreApi } from './k8s';
 import {
   APP_ENV_SECRET_LABELS,
-  ENV_SECRET_STAGING_ANNOTATION,
+  ENV_SECRET_REVISION_ANNOTATION,
   envSecretName,
   isAppEnvSecretRef,
   type AppSchema,
@@ -136,19 +136,19 @@ export function buildEnvSecretBody(
 
 function buildEnvSecretAnnotations(
   existingAnnotations: Record<string, string> | undefined,
-  stagingRevision: string | null | undefined,
+  secretRevision: string | null | undefined,
 ): Record<string, string> | undefined {
-  if (stagingRevision === undefined) {
+  if (secretRevision === undefined) {
     return existingAnnotations;
   }
 
   const next: Record<string, string> = { ...existingAnnotations };
-  if (stagingRevision === null) {
-    delete next[ENV_SECRET_STAGING_ANNOTATION];
+  if (secretRevision === null) {
+    delete next[ENV_SECRET_REVISION_ANNOTATION];
     return Object.keys(next).length > 0 ? next : undefined;
   }
 
-  next[ENV_SECRET_STAGING_ANNOTATION] = stagingRevision;
+  next[ENV_SECRET_REVISION_ANNOTATION] = secretRevision;
   return next;
 }
 
@@ -266,13 +266,10 @@ export async function pruneOwnedEnvSecret({
     return;
   }
 
-  const secretStagingRevision =
-    secret.metadata?.annotations?.[ENV_SECRET_STAGING_ANNOTATION];
-  if (
-    secretStagingRevision &&
-    secretStagingRevision !== appEnvSecretRevision
-  ) {
-    // Secret was staged for a newer/uncommitted App update; do not prune with an older App generation.
+  const secretRevision =
+    secret.metadata?.annotations?.[ENV_SECRET_REVISION_ANNOTATION];
+  if (secretRevision && secretRevision !== appEnvSecretRevision) {
+    // Secret belongs to a newer/uncommitted App revision; do not prune with an older App generation.
     return;
   }
 
@@ -308,7 +305,7 @@ export async function pruneOwnedEnvSecret({
     .replaceNamespacedSecret({
       name: secretName,
       namespace: appName,
-      body: buildEnvSecretBody(appName, prunedData, appUid, secret, null),
+      body: buildEnvSecretBody(appName, prunedData, appUid, secret),
     })
     .catch((error: unknown) => {
       const code = getHttpErrorCode(error);

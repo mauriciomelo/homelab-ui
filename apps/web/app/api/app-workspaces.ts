@@ -23,7 +23,6 @@ import { appsApi, customObjectsApi, coreApi } from './k8s';
 import { getLiveApps, watchLiveApps } from './applications';
 import {
   ENV_SECRET_REVISION_ANNOTATION,
-  ENV_SECRET_STAGING_ANNOTATION,
   ENV_SECRET_UPDATED_AT_ANNOTATION,
   appBundleReadSchema,
   appBundleSchema,
@@ -328,6 +327,10 @@ export async function updateApp(input: AppBundleSchema) {
     appUid: stored.metadata.uid,
     existingSecret,
     nextSecretData,
+    storedReferencedKeys: getAppReferencedEnvSecretKeys(
+      name,
+      storedApp.spec.envVariables,
+    ),
   });
 
   const secretChanged = !isEqual(existingSecret?.data ?? {}, nextSecretData);
@@ -893,7 +896,7 @@ async function attachCreatedEnvSecretOwner({
   await coreApi().replaceNamespacedSecret({
     name: secretName,
     namespace: appName,
-    body: buildEnvSecretBody(appName, data, appUid, createdEnvSecret, null),
+    body: buildEnvSecretBody(appName, data, appUid, createdEnvSecret),
   });
 }
 
@@ -909,11 +912,13 @@ async function stageEnvSecretBeforeAppUpdate({
   appUid,
   existingSecret,
   nextSecretData,
+  storedReferencedKeys,
 }: {
   appName: string;
   appUid?: string;
   existingSecret?: V1Secret;
   nextSecretData: Record<string, string>;
+  storedReferencedKeys: ReadonlySet<string>;
 }): Promise<StagedEnvSecretResult> {
   const hasEntries = Object.keys(nextSecretData).length > 0;
 
@@ -945,8 +950,11 @@ async function stageEnvSecretBeforeAppUpdate({
   // Phase 1 keeps all existing keys while adding/updating new ones so a failed
   // App replace never leaves the still-active App referencing missing keys.
   const stagedData = mergeStringEntries(existingData, nextSecretData);
+  const restoresOrAddsKey = Object.keys(nextSecretData).some(
+    (key) => !storedReferencedKeys.has(key),
+  );
 
-  if (isEqual(existingData, stagedData)) {
+  if (isEqual(existingData, stagedData) && !restoresOrAddsKey) {
     return { action: 'none', stagedData: existingData };
   }
 
@@ -991,8 +999,8 @@ async function rollbackStagedEnvSecret({
     existingSecret &&
     stageResult.writtenSecret
   ) {
-    const previousStagingRevision =
-      existingSecret.metadata?.annotations?.[ENV_SECRET_STAGING_ANNOTATION] ??
+    const previousRevision =
+      existingSecret.metadata?.annotations?.[ENV_SECRET_REVISION_ANNOTATION] ??
       null;
     await coreApi().replaceNamespacedSecret({
       name: envSecretName(appName),
@@ -1002,7 +1010,7 @@ async function rollbackStagedEnvSecret({
         existingSecret.data ?? {},
         appUid,
         stageResult.writtenSecret,
-        previousStagingRevision,
+        previousRevision,
       ),
     });
   }
@@ -1060,7 +1068,7 @@ async function finalizeEnvSecretAfterAppUpdate({
   await coreApi().replaceNamespacedSecret({
     name: envSecretName(appName),
     namespace: appName,
-    body: buildEnvSecretBody(appName, nextSecretData, appUid, baseSecret, null),
+    body: buildEnvSecretBody(appName, nextSecretData, appUid, baseSecret),
   });
 }
 

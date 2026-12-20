@@ -1001,8 +1001,9 @@ describe('registerAppController', () => {
     expect(mockCoreApiClient.replaceNamespacedSecret).not.toHaveBeenCalled();
     expect(mockCoreApiClient.deleteNamespacedSecret).not.toHaveBeenCalled();
 
-    // Newly staged Secret (staging annotation ahead of App revision) is never pruned or deleted
-    // by an older App reconciliation, and IS pruned once the matching App revision reconciles.
+    // Newly staged Secret (revision annotation ahead of App revision) is never pruned or deleted
+    // by an older App reconciliation, and IS pruned once the matching App revision reconciles
+    // while preserving the revision annotation to fence out even older reconciliations.
     mockCoreApiClient.replaceNamespacedSecret.mockClear();
     mockCoreApiClient.deleteNamespacedSecret.mockClear();
     mockCoreApiClient.readNamespacedSecret.mockResolvedValue({
@@ -1010,7 +1011,7 @@ describe('registerAppController', () => {
       metadata: {
         ...ownedSecret.metadata,
         annotations: {
-          'tesselar.io/env-secret-staging': 'rev-2',
+          'tesselar.io/env-secret-revision': 'rev-2',
         },
       },
       data: {
@@ -1035,13 +1036,14 @@ describe('registerAppController', () => {
     expect(mockCoreApiClient.replaceNamespacedSecret).not.toHaveBeenCalled();
     expect(mockCoreApiClient.deleteNamespacedSecret).not.toHaveBeenCalled();
 
-    // Once the App with matching revision rev-2 reconciles, stale keys ARE pruned cleanly.
+    // Once the App with matching revision rev-2 reconciles, stale keys ARE pruned cleanly
+    // and the Secret keeps rev-2 so older reconciliations still cannot prune it.
     mockCoreApiClient.readNamespacedSecret.mockResolvedValue({
       ...ownedSecret,
       metadata: {
         ...ownedSecret.metadata,
         annotations: {
-          'tesselar.io/env-secret-staging': 'rev-2',
+          'tesselar.io/env-secret-revision': 'rev-2',
         },
       },
       data: {
@@ -1067,6 +1069,11 @@ describe('registerAppController', () => {
       name: 'demo-app-env',
       namespace: 'demo-app',
       body: expect.objectContaining({
+        metadata: expect.objectContaining({
+          annotations: {
+            'tesselar.io/env-secret-revision': 'rev-2',
+          },
+        }),
         data: {
           KEEP_KEY: Buffer.from('keep').toString('base64'),
         },

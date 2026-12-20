@@ -1,7 +1,6 @@
 export const ENV_SECRET_SUFFIX = '-env';
 export const ENV_SECRET_UPDATED_AT_ANNOTATION =
   'tesselar.io/env-secret-updated-at';
-export const ENV_SECRET_STAGING_ANNOTATION = 'tesselar.io/env-secret-staging';
 export const ENV_SECRET_REVISION_ANNOTATION =
   'tesselar.io/env-secret-revision';
 
