@@ -1729,3 +1729,338 @@ describe('cluster app editing', () => {
     await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
   });
 });
+
+describe('secret-by-default environment variables', () => {
+  test('masks stored env variables by default, reveals/copies on demand, and supports reveal all', async ({
+    worker,
+  }) => {
+    const singleCalls: unknown[] = [];
+    const allCalls: unknown[] = [];
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      'clipboard',
+    );
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    try {
+      const app = produce(baseApp, (draft) => {
+        draft.app.metadata.name = 'fit-dev';
+        draft.clusterResourceVersion = '11';
+        draft.envSecretResourceVersion = '22';
+        draft.app.spec.envVariables = [
+          {
+            name: 'HEALTH_WEBHOOK_TOKEN',
+            valueFrom: {
+              secretKeyRef: {
+                name: 'fit-dev-env',
+                key: 'HEALTH_WEBHOOK_TOKEN',
+              },
+            },
+          },
+          {
+            name: 'TZ',
+            valueFrom: {
+              secretKeyRef: {
+                name: 'fit-dev-env',
+                key: 'TZ',
+              },
+            },
+          },
+        ];
+      });
+
+      worker.use(
+        http.post('*/api/app/rpc/apps/watchApps', () =>
+          orpcEventStreamResponse([[app]]),
+        ),
+        http.post(
+          '*/api/app/rpc/apps/getEnvVariableValue',
+          async ({ request }) => {
+            const input = await readOrpcInput(request);
+            singleCalls.push(input);
+            return orpcJsonResponse({ value: 'live-webhook-token' });
+          },
+        ),
+        http.post(
+          '*/api/app/rpc/apps/getEnvVariableValues',
+          async ({ request }) => {
+            allCalls.push(await readOrpcInput(request));
+            return orpcJsonResponse({
+              values: {
+                HEALTH_WEBHOOK_TOKEN: 'live-webhook-token',
+                TZ: 'America/Recife',
+              },
+            });
+          },
+        ),
+      );
+
+      const user = userEvent.setup();
+      await renderWithProviders(<Apps />);
+      await user.click(page.getByText('fit-dev', { exact: true }));
+
+      const tokenInput = page.getByLabelText('Value for HEALTH_WEBHOOK_TOKEN');
+      const tzInput = page.getByLabelText('Value for TZ');
+      await expect.element(tokenInput).toHaveAttribute('type', 'password');
+      await expect.element(tokenInput).toHaveValue('');
+      expect(singleCalls).toHaveLength(0);
+      expect(allCalls).toHaveLength(0);
+
+      await user.click(
+        page.getByRole('button', {
+          name: 'Copy value for HEALTH_WEBHOOK_TOKEN',
+        }),
+      );
+      await expect
+        .poll(() => writeText)
+        .toHaveBeenCalledWith('live-webhook-token');
+      expect(singleCalls).toEqual([
+        { appName: 'fit-dev', key: 'HEALTH_WEBHOOK_TOKEN' },
+      ]);
+
+      await user.click(
+        page.getByRole('button', {
+          name: 'Reveal value for HEALTH_WEBHOOK_TOKEN',
+        }),
+      );
+      await expect.element(tokenInput).toHaveAttribute('type', 'text');
+      await expect.element(tokenInput).toHaveValue('live-webhook-token');
+
+      await user.click(
+        page.getByRole('button', {
+          name: 'Hide value for HEALTH_WEBHOOK_TOKEN',
+        }),
+      );
+      await expect.element(tokenInput).toHaveAttribute('type', 'password');
+      await expect.element(tokenInput).toHaveValue('');
+
+      await user.click(page.getByRole('button', { name: 'Reveal all' }));
+      await expect.element(tokenInput).toHaveValue('live-webhook-token');
+      await expect.element(tzInput).toHaveValue('America/Recife');
+      expect(allCalls).toEqual([{ appName: 'fit-dev' }]);
+
+      // Hiding a single row while Reveal all is active works independently
+      await user.click(page.getByRole('button', { name: 'Hide value for TZ' }));
+      await expect.element(tzInput).toHaveAttribute('type', 'password');
+      await expect.element(tokenInput).toHaveAttribute('type', 'text');
+
+      await user.click(page.getByRole('button', { name: 'Hide all' }));
+      await expect.element(tokenInput).toHaveAttribute('type', 'password');
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      }
+    }
+  });
+
+  test('reverts clearing an edited stored env var back to the stored secret ref and ignores stale in-flight reveals', async ({
+    worker,
+  }) => {
+    let submitted: AppBundleSchema | undefined;
+    let resolveReveal: ((value: Response) => void) | undefined;
+
+    const app = produce(baseApp, (draft) => {
+      draft.app.metadata.name = 'fit-dev';
+      draft.clusterResourceVersion = '11';
+      draft.envSecretResourceVersion = '22';
+      draft.app.spec.envVariables = [
+        {
+          name: 'HEALTH_WEBHOOK_TOKEN',
+          valueFrom: {
+            secretKeyRef: {
+              name: 'fit-dev-env',
+              key: 'HEALTH_WEBHOOK_TOKEN',
+            },
+          },
+        },
+      ];
+    });
+
+    worker.use(
+      http.post('*/api/app/rpc/apps/watchApps', () =>
+        orpcEventStreamResponse([[app]]),
+      ),
+      http.post('*/api/app/rpc/apps/getEnvVariableValue', () => {
+        return new Promise<Response>((resolve) => {
+          resolveReveal = resolve;
+        });
+      }),
+      http.post('*/api/app/rpc/apps/update', async ({ request }) => {
+        submitted = appBundleSchema.parse(await readOrpcInput(request));
+        return orpcJsonResponse({ success: true });
+      }),
+    );
+
+    const user = userEvent.setup();
+    await renderWithProviders(<Apps />);
+    await user.click(page.getByText('fit-dev', { exact: true }));
+
+    const tokenInput = page.getByLabelText('Value for HEALTH_WEBHOOK_TOKEN');
+    await user.click(
+      page.getByRole('button', {
+        name: 'Reveal value for HEALTH_WEBHOOK_TOKEN',
+      }),
+    );
+
+    // Start typing while reveal is still in flight
+    await user.fill(tokenInput, 'typed-new-value');
+    resolveReveal?.(orpcJsonResponse({ value: 'stale-cluster-value' }));
+    await expect.element(tokenInput).toHaveValue('typed-new-value');
+    await expect.element(tokenInput).toHaveAttribute('type', 'password');
+
+    // Clearing reverts to the stored secret ref
+    await user.clear(tokenInput);
+    await expect.element(tokenInput).toHaveAttribute('placeholder', '••••••••••••');
+
+    await user.click(page.getByRole('button', { name: 'Update', exact: true }));
+    await expect.poll(() => submitted).toBeDefined();
+    expect(submitted?.app.spec.envVariables).toEqual([
+      {
+        name: 'HEALTH_WEBHOOK_TOKEN',
+        valueFrom: {
+          secretKeyRef: {
+            name: 'fit-dev-env',
+            key: 'HEALTH_WEBHOOK_TOKEN',
+          },
+        },
+      },
+    ]);
+    expect(submitted?.envSecretResourceVersion).toBe('22');
+  });
+
+  test('preserves clusterResourceVersion and envSecretResourceVersion after YAML drop in edit mode', async ({
+    worker,
+  }) => {
+    let submitted: AppBundleSchema | undefined;
+    const app = produce(baseApp, (draft) => {
+      draft.app.metadata.name = 'fit-dev';
+      draft.clusterResourceVersion = '15';
+      draft.envSecretResourceVersion = '28';
+    });
+
+    worker.use(
+      http.post('*/api/app/rpc/apps/watchApps', () =>
+        orpcEventStreamResponse([[app]]),
+      ),
+      http.post('*/api/app/rpc/apps/update', async ({ request }) => {
+        submitted = appBundleSchema.parse(await readOrpcInput(request));
+        return orpcJsonResponse({ success: true });
+      }),
+    );
+
+    const user = userEvent.setup();
+    await renderWithProviders(<Apps />);
+    await user.click(page.getByText('fit-dev', { exact: true }));
+
+    const droppedManifest = produce(baseAppManifest, (draft) => {
+      draft.metadata.name = 'fit-dev';
+      draft.spec.image = 'fit:dropped';
+    });
+    const yamlFile = new File([YAML.stringify(droppedManifest)], 'app.yaml', {
+      type: 'text/yaml',
+    });
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(yamlFile);
+
+    const dropArea = page.getByTestId('app-drop-area').element();
+    dropArea.dispatchEvent(
+      new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }),
+    );
+    await user.click(page.getByRole('button', { name: 'Use values' }));
+    await user.click(page.getByRole('button', { name: 'Update', exact: true }));
+
+    await expect.poll(() => submitted).toBeDefined();
+    expect(submitted?.clusterResourceVersion).toBe('15');
+    expect(submitted?.envSecretResourceVersion).toBe('28');
+    expect(submitted?.app.spec.image).toBe('fit:dropped');
+  });
+
+  test('cancels a pending Reveal all when an individual row is hidden', async ({
+    worker,
+  }) => {
+    let resolveRevealAll: ((value: Response) => void) | undefined;
+    const app = produce(baseApp, (draft) => {
+      draft.app.metadata.name = 'fit-dev';
+      draft.clusterResourceVersion = '11';
+      draft.envSecretResourceVersion = '22';
+      draft.app.spec.envVariables = [
+        {
+          name: 'HEALTH_WEBHOOK_TOKEN',
+          valueFrom: {
+            secretKeyRef: {
+              name: 'fit-dev-env',
+              key: 'HEALTH_WEBHOOK_TOKEN',
+            },
+          },
+        },
+        {
+          name: 'TZ',
+          valueFrom: {
+            secretKeyRef: {
+              name: 'fit-dev-env',
+              key: 'TZ',
+            },
+          },
+        },
+      ];
+    });
+
+    worker.use(
+      http.post('*/api/app/rpc/apps/watchApps', () =>
+        orpcEventStreamResponse([[app]]),
+      ),
+      http.post('*/api/app/rpc/apps/getEnvVariableValue', () =>
+        orpcJsonResponse({ value: 'live-webhook-token' }),
+      ),
+      http.post('*/api/app/rpc/apps/getEnvVariableValues', () => {
+        return new Promise<Response>((resolve) => {
+          resolveRevealAll = resolve;
+        });
+      }),
+    );
+
+    const user = userEvent.setup();
+    await renderWithProviders(<Apps />);
+    await user.click(page.getByText('fit-dev', { exact: true }));
+
+    const tokenInput = page.getByLabelText('Value for HEALTH_WEBHOOK_TOKEN');
+    const tzInput = page.getByLabelText('Value for TZ');
+
+    // Reveal one row first
+    await user.click(
+      page.getByRole('button', {
+        name: 'Reveal value for HEALTH_WEBHOOK_TOKEN',
+      }),
+    );
+    await expect.element(tokenInput).toHaveAttribute('type', 'text');
+    await expect.element(tokenInput).toHaveValue('live-webhook-token');
+
+    // Start Reveal all (deferred), then hide that row before the bulk response resolves
+    await user.click(page.getByRole('button', { name: 'Reveal all' }));
+    await user.click(
+      page.getByRole('button', { name: 'Hide value for HEALTH_WEBHOOK_TOKEN' }),
+    );
+    await expect.element(tokenInput).toHaveAttribute('type', 'password');
+
+    // Resolving the stale bulk request must NOT re-reveal the hidden row
+    resolveRevealAll?.(
+      orpcJsonResponse({
+        values: {
+          HEALTH_WEBHOOK_TOKEN: 'live-webhook-token',
+          TZ: 'America/Recife',
+        },
+      }),
+    );
+    await expect
+      .poll(() =>
+        page.getByRole('button', { name: 'Reveal all' }).element().hasAttribute('disabled'),
+      )
+      .toBe(false);
+    await expect.element(tokenInput).toHaveAttribute('type', 'password');
+    await expect.element(tzInput).toHaveAttribute('type', 'password');
+  });
+});

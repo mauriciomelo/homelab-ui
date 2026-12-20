@@ -7,6 +7,7 @@ import {
 } from './schemas';
 import {
   deploymentSchema,
+  ENV_SECRET_UPDATED_AT_ANNOTATION,
   ingressSchema,
   namespaceSchema,
   serviceSchema,
@@ -96,6 +97,8 @@ export function toManifests(
   const healthProbes = app.spec.health
     ? buildHealthProbes(app.spec.health.check)
     : {};
+  const envSecretUpdatedAt =
+    app.metadata.annotations?.[ENV_SECRET_UPDATED_AT_ANNOTATION];
   const deployment: z.infer<typeof deploymentSchema> = {
     apiVersion: 'apps/v1',
     kind: 'Deployment' as const,
@@ -116,6 +119,13 @@ export function toManifests(
           labels: {
             app: app.metadata.name,
           },
+          ...(envSecretUpdatedAt
+            ? {
+                annotations: {
+                  [ENV_SECRET_UPDATED_AT_ANNOTATION]: envSecretUpdatedAt,
+                },
+              }
+            : {}),
         },
         spec: {
           containers: [

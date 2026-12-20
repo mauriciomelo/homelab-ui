@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { APP_STATUS } from '@/app/constants';
 import { logger } from '@/lib/logger';
 import { applyDeploymentJsonPatches } from './app-deployment-overrides';
+import { pruneOwnedEnvSecret } from './app-env-secret';
 import {
   exceptionMarker,
   exceptionRouteName,
@@ -23,6 +24,7 @@ import {
   networkingApi,
 } from './k8s';
 import {
+  ENV_SECRET_REVISION_ANNOTATION,
   appCrdSchema,
   appResourceSchema,
   appSchema,
@@ -579,12 +581,23 @@ async function reconcileApp(apiObj: WatchedApp) {
     exceptionRoute,
     ownerReferences,
   );
+  const controlledDeployment = withControlledMetadata(
+    patchedDeployment,
+    namespace,
+    ownerReferences,
+  );
   await Promise.all([
-    applyDeployment(
-      withControlledMetadata(patchedDeployment, namespace, ownerReferences),
-    ),
+    applyDeployment(controlledDeployment),
     applyService(withControlledMetadata(service, namespace, ownerReferences)),
   ]);
+  await pruneOwnedEnvSecret({
+    appName: name,
+    appUid: uid,
+    appEnvSecretRevision:
+      app.metadata.annotations?.[ENV_SECRET_REVISION_ANNOTATION],
+    envVariables: app.spec.envVariables,
+    deployment: controlledDeployment,
+  });
 
   reconcileLogger.info({ domain }, 'Applied app runtime resources');
 }

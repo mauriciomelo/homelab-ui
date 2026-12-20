@@ -28,6 +28,9 @@ const {
     mockCoreApiClient: {
       readNamespacedConfigMap: vi.fn(),
       listNamespacedPod: vi.fn(),
+      readNamespacedSecret: vi.fn(),
+      replaceNamespacedSecret: vi.fn(),
+      deleteNamespacedSecret: vi.fn(),
       readNamespacedService: vi.fn(),
       createNamespacedService: vi.fn(),
       replaceNamespacedService: vi.fn(),
@@ -109,6 +112,9 @@ describe('registerAppController', () => {
       data: { domain: 'home.mauriciomelo.io' },
     });
     mockCoreApiClient.listNamespacedPod.mockResolvedValue({ items: [] });
+    mockCoreApiClient.readNamespacedSecret.mockRejectedValue({ code: 404 });
+    mockCoreApiClient.replaceNamespacedSecret.mockResolvedValue({});
+    mockCoreApiClient.deleteNamespacedSecret.mockResolvedValue({});
     mockCoreApiClient.readNamespacedService.mockRejectedValue({ code: 404 });
     mockCoreApiClient.createNamespacedService.mockResolvedValue({});
     mockCoreApiClient.replaceNamespacedService.mockResolvedValue({});
@@ -858,5 +864,220 @@ describe('registerAppController', () => {
     onAppsWatchDoneAfterStop(new Error('Closed on shutdown'));
 
     expect(mockWatch.watch).toHaveBeenCalledTimes(4);
+  });
+
+  it('prunes unreferenced keys and deletes empty owned app-env Secrets after applying Deployment, without touching unmanaged Secrets', async () => {
+    mockApiextensionsV1ApiClient.readCustomResourceDefinition.mockResolvedValue(
+      {},
+    );
+    mockWatch.watch.mockResolvedValue({ abort: vi.fn() });
+
+    const callOrder: string[] = [];
+    mockAppsApiClient.createNamespacedDeployment.mockImplementation(async () => {
+      callOrder.push('applyDeployment');
+      return {};
+    });
+    mockCoreApiClient.replaceNamespacedSecret.mockImplementation(async () => {
+      callOrder.push('replaceSecret');
+      return {};
+    });
+    mockCoreApiClient.deleteNamespacedSecret.mockImplementation(async () => {
+      callOrder.push('deleteSecret');
+      return {};
+    });
+
+    const ownedSecret = {
+      apiVersion: 'v1',
+      kind: 'Secret',
+      type: 'Opaque',
+      metadata: {
+        name: 'demo-app-env',
+        namespace: 'demo-app',
+        uid: 'sec-uid-1',
+        resourceVersion: '12',
+        labels: {
+          'app.kubernetes.io/managed-by': 'tesselar',
+          'tesselar.io/secret-role': 'app-env',
+          'app.kubernetes.io/name': 'demo-app',
+        },
+        ownerReferences: [
+          {
+            apiVersion: 'tesselar.io/v1alpha1',
+            kind: 'App',
+            name: 'demo-app',
+            uid: 'app-uid-1',
+            controller: true,
+          },
+        ],
+      },
+      data: {
+        KEEP_KEY: Buffer.from('keep').toString('base64'),
+        STALE_KEY: Buffer.from('stale').toString('base64'),
+      },
+    };
+    mockCoreApiClient.readNamespacedSecret.mockResolvedValue(ownedSecret);
+
+    await registerAppController();
+    const appWatchCallback = mockWatch.watch.mock.calls[0][2];
+
+    const appWithOneKey = produce(baseAppManifest, (draft) => {
+      draft.metadata.name = 'demo-app';
+      draft.spec.envVariables = [
+        {
+          name: 'KEEP_KEY',
+          valueFrom: {
+            secretKeyRef: { name: 'demo-app-env', key: 'KEEP_KEY' },
+          },
+        },
+      ];
+    });
+
+    await appWatchCallback('MODIFIED', {
+      ...appWithOneKey,
+      metadata: {
+        ...appWithOneKey.metadata,
+        namespace: 'demo-app',
+        uid: 'app-uid-1',
+        generation: 2,
+      },
+      status: { observedGeneration: 1 },
+    });
+
+    expect(callOrder).toEqual(['applyDeployment', 'replaceSecret']);
+    expect(mockCoreApiClient.replaceNamespacedSecret).toHaveBeenCalledWith({
+      name: 'demo-app-env',
+      namespace: 'demo-app',
+      body: expect.objectContaining({
+        data: {
+          KEEP_KEY: Buffer.from('keep').toString('base64'),
+        },
+      }),
+    });
+
+    // When all app-env references are removed, controller deletes the owned Secret with preconditions.
+    callOrder.length = 0;
+    const appWithNoEnvKeys = produce(baseAppManifest, (draft) => {
+      draft.metadata.name = 'demo-app';
+      draft.spec.envVariables = [];
+    });
+
+    await appWatchCallback('MODIFIED', {
+      ...appWithNoEnvKeys,
+      metadata: {
+        ...appWithNoEnvKeys.metadata,
+        namespace: 'demo-app',
+        uid: 'app-uid-1',
+        generation: 3,
+      },
+      status: { observedGeneration: 2 },
+    });
+
+    expect(callOrder).toEqual(['applyDeployment', 'deleteSecret']);
+    expect(mockCoreApiClient.deleteNamespacedSecret).toHaveBeenCalledWith({
+      name: 'demo-app-env',
+      namespace: 'demo-app',
+      body: { preconditions: { uid: 'sec-uid-1', resourceVersion: '12' } },
+    });
+
+    // Unmanaged Secret is never modified or deleted.
+    mockCoreApiClient.replaceNamespacedSecret.mockClear();
+    mockCoreApiClient.deleteNamespacedSecret.mockClear();
+    mockCoreApiClient.readNamespacedSecret.mockResolvedValue({
+      ...ownedSecret,
+      metadata: { name: 'demo-app-env', namespace: 'demo-app' },
+    });
+
+    await appWatchCallback('MODIFIED', {
+      ...appWithNoEnvKeys,
+      metadata: {
+        ...appWithNoEnvKeys.metadata,
+        namespace: 'demo-app',
+        uid: 'app-uid-1',
+        generation: 4,
+      },
+      status: { observedGeneration: 3 },
+    });
+
+    expect(mockCoreApiClient.replaceNamespacedSecret).not.toHaveBeenCalled();
+    expect(mockCoreApiClient.deleteNamespacedSecret).not.toHaveBeenCalled();
+
+    // Newly staged Secret (revision annotation ahead of App revision) is never pruned or deleted
+    // by an older App reconciliation, and IS pruned once the matching App revision reconciles
+    // while preserving the revision annotation to fence out even older reconciliations.
+    mockCoreApiClient.replaceNamespacedSecret.mockClear();
+    mockCoreApiClient.deleteNamespacedSecret.mockClear();
+    mockCoreApiClient.readNamespacedSecret.mockResolvedValue({
+      ...ownedSecret,
+      metadata: {
+        ...ownedSecret.metadata,
+        annotations: {
+          'tesselar.io/env-secret-revision': 'rev-2',
+        },
+      },
+      data: {
+        NEW_KEY: Buffer.from('staged').toString('base64'),
+      },
+    });
+
+    await appWatchCallback('MODIFIED', {
+      ...appWithNoEnvKeys,
+      metadata: {
+        ...appWithNoEnvKeys.metadata,
+        namespace: 'demo-app',
+        uid: 'app-uid-1',
+        generation: 5,
+        annotations: {
+          'tesselar.io/env-secret-revision': 'rev-1',
+        },
+      },
+      status: { observedGeneration: 4 },
+    });
+
+    expect(mockCoreApiClient.replaceNamespacedSecret).not.toHaveBeenCalled();
+    expect(mockCoreApiClient.deleteNamespacedSecret).not.toHaveBeenCalled();
+
+    // Once the App with matching revision rev-2 reconciles, stale keys ARE pruned cleanly
+    // and the Secret keeps rev-2 so older reconciliations still cannot prune it.
+    mockCoreApiClient.readNamespacedSecret.mockResolvedValue({
+      ...ownedSecret,
+      metadata: {
+        ...ownedSecret.metadata,
+        annotations: {
+          'tesselar.io/env-secret-revision': 'rev-2',
+        },
+      },
+      data: {
+        KEEP_KEY: Buffer.from('keep').toString('base64'),
+        STALE_KEY: Buffer.from('stale').toString('base64'),
+      },
+    });
+    await appWatchCallback('MODIFIED', {
+      ...appWithOneKey,
+      metadata: {
+        ...appWithOneKey.metadata,
+        namespace: 'demo-app',
+        uid: 'app-uid-1',
+        generation: 6,
+        annotations: {
+          'tesselar.io/env-secret-revision': 'rev-2',
+        },
+      },
+      status: { observedGeneration: 5 },
+    });
+
+    expect(mockCoreApiClient.replaceNamespacedSecret).toHaveBeenCalledWith({
+      name: 'demo-app-env',
+      namespace: 'demo-app',
+      body: expect.objectContaining({
+        metadata: expect.objectContaining({
+          annotations: {
+            'tesselar.io/env-secret-revision': 'rev-2',
+          },
+        }),
+        data: {
+          KEEP_KEY: Buffer.from('keep').toString('base64'),
+        },
+      }),
+    });
   });
 });

@@ -102,9 +102,22 @@ export const useAppDropArea = ({
 
       const parsed = YAML.parse(content);
       const result = appBundleSchema.safeParse(parsed);
+      const currentClusterResourceVersion = form.getValues(
+        'clusterResourceVersion',
+      );
+      const currentEnvSecretResourceVersion = form.getValues(
+        'envSecretResourceVersion',
+      );
 
       if (result.success) {
-        form.reset(result.data);
+        form.reset({
+          ...result.data,
+          clusterResourceVersion:
+            result.data.clusterResourceVersion ?? currentClusterResourceVersion,
+          envSecretResourceVersion:
+            result.data.envSecretResourceVersion ??
+            currentEnvSecretResourceVersion,
+        });
         setIsConfirmOpen(false);
         setPendingFile(null);
         return;
@@ -116,6 +129,8 @@ export const useAppDropArea = ({
         form.reset({
           app: appResult.data,
           additionalResources: [],
+          clusterResourceVersion: currentClusterResourceVersion,
+          envSecretResourceVersion: currentEnvSecretResourceVersion,
         });
         setIsConfirmOpen(false);
         setPendingFile(null);

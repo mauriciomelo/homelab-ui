@@ -2,6 +2,7 @@ export * from './app-schema';
 export * from './app-bundle-schema';
 export * from './additional-resource-schema';
 export * from './auth-client-schema';
+export * from './env-secret';
 export * from './persistent-volume-claim-schema';
 export * from './deployment-schema';
 export * from './ingress-schema';
