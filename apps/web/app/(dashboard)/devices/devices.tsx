@@ -128,19 +128,21 @@ type ResetEligibility =
   | { allowed: false; reason: string };
 
 function getDevicesRefreshWarning({
+  devicesPending,
   devicesError,
   discoveredError,
   appsError,
   hasNodes,
   hasAppsData,
 }: {
+  devicesPending: boolean;
   devicesError: boolean;
   discoveredError: boolean;
   appsError: boolean;
   hasNodes: boolean;
   hasAppsData: boolean;
 }): string | null {
-  if (devicesError && !hasNodes) {
+  if ((devicesPending || devicesError) && !hasNodes) {
     return null;
   }
 
@@ -1208,6 +1210,7 @@ export function Devices({
   const devices = useQuery({
     ...controlPlaneOrpc.devices.list.queryOptions(),
     refetchInterval: devicesPollIntervalMs,
+    refetchOnMount: 'always',
     enabled: !isResetting,
   });
 
@@ -1215,6 +1218,7 @@ export function Devices({
     ...controlPlaneOrpc.devices.discoveredNodes.queryOptions(),
     select: (entries) => new Map(entries),
     refetchInterval: discoveredNodesPollIntervalMs,
+    refetchOnMount: 'always',
     enabled: !isResetting,
   });
   const apps = useQuery({
@@ -1255,8 +1259,10 @@ export function Devices({
 
   const canAdoptDiscoveredNodes =
     devices.isSuccess &&
+    devices.isFetchedAfterMount &&
     devices.failureCount === 0 &&
     discoveredNodes.isSuccess &&
+    discoveredNodes.isFetchedAfterMount &&
     discoveredNodes.failureCount === 0;
 
   // Gate discovered-as-new classification on verified adopted-device and discovery
@@ -1327,10 +1333,15 @@ export function Devices({
 
   const resetVerification: ResetVerificationState = {
     isResetting,
-    devicesReady: devices.isSuccess && devices.failureCount === 0,
+    devicesReady:
+      devices.isSuccess &&
+      devices.isFetchedAfterMount &&
+      devices.failureCount === 0,
     devicesError: devices.isError || devices.failureCount > 0,
     discoveredReady:
-      discoveredNodes.isSuccess && discoveredNodes.failureCount === 0,
+      discoveredNodes.isSuccess &&
+      discoveredNodes.isFetchedAfterMount &&
+      discoveredNodes.failureCount === 0,
     discoveredError:
       discoveredNodes.isError || discoveredNodes.failureCount > 0,
   };
@@ -1345,12 +1356,21 @@ export function Devices({
   }
 
   const warningMessage = getDevicesRefreshWarning({
-    devicesError: devices.isError,
-    discoveredError: discoveredNodes.isError,
+    devicesPending: devices.isPending,
+    devicesError: resetVerification.devicesError,
+    discoveredError: resetVerification.discoveredError,
     appsError: apps.isError,
     hasNodes: nodes.length > 0,
     hasAppsData: Boolean(apps.data),
   });
+
+  const handleRetry = () => {
+    void Promise.all([
+      devices.refetch(),
+      discoveredNodes.refetch(),
+      apps.refetch(),
+    ]);
+  };
 
   const handleOpenNodeDetails = (
     node: DeviceWithStatus,
@@ -1411,9 +1431,7 @@ export function Devices({
             warningMessage={warningMessage}
             resetVerification={resetVerification}
             isAdopting={adoptDeviceMutation.isPending}
-            onRetry={() => {
-              void invalidateQueries();
-            }}
+            onRetry={handleRetry}
             onOpenDetails={handleOpenNodeDetails}
             onOpenReset={handleOpenResetNode}
             onDrain={(name) => drainCurrentNodeAppsMutation.mutate({ name })}
@@ -1434,9 +1452,7 @@ export function Devices({
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => {
-                    void invalidateQueries();
-                  }}
+                  onClick={handleRetry}
                 >
                   Retry
                 </Button>

@@ -1280,6 +1280,144 @@ describe('Devices Page', () => {
     await expect.element(page.getByText('beta-worker')).toBeVisible();
   });
 
+  test('keeps reset and adoption disabled across unmount and remount while discovery remains failing', async ({
+    worker,
+  }) => {
+    await page.viewport(412, 891);
+    const user = userEvent.setup();
+    let failDiscovery = false;
+
+    const workerNode = produce(baseClusterNode, (draft) => {
+      draft.name = 'worker-node';
+      draft.ip = '192.168.1.31';
+      draft.isMaster = false;
+      draft.status = DEVICE_STATUS.HEALTHY;
+    });
+
+    const discoveredWorker = produce(baseDiscoveredNode, (draft) => {
+      draft.name = workerNode.name;
+      draft.ip = workerNode.ip;
+      draft.port = 4010;
+    });
+
+    const newDiscovered = produce(baseDiscoveredNode, (draft) => {
+      draft.name = 'mini-node-3';
+      draft.ip = '192.168.1.45';
+      draft.port = 4045;
+    });
+
+    worker.use(
+      http.post('*/api/control-plane/rpc/devices/list', () =>
+        orpcJsonResponse([workerNode]),
+      ),
+      http.post('*/api/control-plane/rpc/devices/discoveredNodes', () => {
+        if (failDiscovery) {
+          return new Response(null, { status: 500 });
+        }
+        return orpcJsonResponse([
+          [discoveredWorker.ip, discoveredWorker],
+          [newDiscovered.ip, newDiscovered],
+        ]);
+      }),
+      http.post('*/api/app/rpc/apps/list', () => orpcJsonResponse([])),
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          staleTime: 30_000,
+          retry: 3,
+          retryDelay: 5000,
+        },
+      },
+    });
+
+    const firstRender = await render(
+      <QueryClientProvider client={queryClient}>
+        <Devices
+          devicesPollIntervalMs={60000}
+          discoveredNodesPollIntervalMs={60000}
+          appsPollIntervalMs={60000}
+        />
+      </QueryClientProvider>,
+    );
+
+    await expect
+      .element(page.getByRole('button', { name: 'Adopt Device' }))
+      .toBeVisible();
+
+    failDiscovery = true;
+    void queryClient.refetchQueries();
+
+    await expect
+      .element(
+        page.getByText(
+          'Local device discovery failed. Newly available devices may not appear.',
+        ),
+        { timeout: 1500 },
+      )
+      .toBeVisible();
+    expect(
+      page.getByRole('button', { name: 'Adopt Device' }).elements(),
+    ).toHaveLength(0);
+
+    // Unmount during retry backoff (simulating navigation away and back) with the same QueryClient.
+    await firstRender.unmount();
+
+    await render(
+      <QueryClientProvider client={queryClient}>
+        <Devices
+          devicesPollIntervalMs={60000}
+          discoveredNodesPollIntervalMs={60000}
+          appsPollIntervalMs={60000}
+        />
+      </QueryClientProvider>,
+    );
+
+    await expect
+      .element(
+        page.getByText(
+          'Local device discovery failed. Newly available devices may not appear.',
+        ),
+        { timeout: 1500 },
+      )
+      .toBeVisible();
+    expect(
+      page.getByRole('button', { name: 'Adopt Device' }).elements(),
+    ).toHaveLength(0);
+
+    await user.click(page.getByRole('button', { name: /^worker-node/ }));
+    await expect
+      .element(page.getByRole('button', { name: 'Factory Reset' }))
+      .toBeDisabled();
+    await expect
+      .element(
+        page.getByText(
+          'Factory reset is unavailable while local discovery is failing.',
+        ),
+      )
+      .toBeVisible();
+
+    await user.click(page.getByRole('button', { name: 'Close', exact: true }));
+    await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+
+    // Recover discovery and verify Retry immediately cancels backoff and restores both adoption and reset eligibility.
+    failDiscovery = false;
+    await user.click(page.getByRole('button', { name: 'Retry' }));
+
+    await expect
+      .element(page.getByRole('button', { name: 'Adopt Device' }), {
+        timeout: 1500,
+      })
+      .toBeVisible();
+    await user.click(page.getByRole('button', { name: /^worker-node/ }));
+    await expect
+      .element(page.getByRole('button', { name: 'Factory Reset' }))
+      .toBeEnabled();
+
+    await queryClient.cancelQueries();
+  });
+
   test('does not classify discovered nodes as adoptable while devices list is delayed or failed', async ({
     worker,
   }) => {
