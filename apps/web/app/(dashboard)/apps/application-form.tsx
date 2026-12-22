@@ -3,7 +3,7 @@
 import { standardSchemaResolver } from '@hookform/resolvers/standard-schema';
 import { useLens } from '@hookform/lenses';
 import { useFieldArray, useForm, useWatch } from 'react-hook-form';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Plus, Shield, HardDrive } from 'lucide-react';
 import {
@@ -69,6 +69,7 @@ export function useApplicationForm({
     defaultValues: defaultValues ?? defaultAppBundleData,
   });
 
+  const queryClient = useQueryClient();
   const createAppMutation = useMutation(appOrpc.apps.create.mutationOptions());
   const updateAppMutation = useMutation(appOrpc.apps.update.mutationOptions());
 
@@ -79,6 +80,9 @@ export function useApplicationForm({
       } else {
         await updateAppMutation.mutateAsync(formData);
       }
+      await queryClient.invalidateQueries({
+        queryKey: appOrpc.apps.list.queryKey(),
+      });
       await onSaveSuccess?.();
     } catch (error) {
       form.setError('root', {

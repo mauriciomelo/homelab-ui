@@ -1,7 +1,7 @@
 'use client';
 
 import { Canvas } from '@react-three/fiber';
-import { OrbitControls, Environment, useGLTF } from '@react-three/drei';
+import { Environment, useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { useSpring, animated } from '@react-spring/three';
 import { DeviceStatus } from '@/app/constants';
@@ -108,18 +108,18 @@ export function MiniPCScene({
   adopting: boolean;
 }) {
   return (
-    <div className="h-[150px] w-full overflow-hidden rounded-lg">
-      <Canvas camera={{ position: [0, 0.7, 5], fov: 25 }}>
+    <div
+      data-testid="mini-pc-scene"
+      className="pointer-events-none h-[150px] w-full overflow-hidden rounded-lg select-none [&_*]:pointer-events-none!"
+    >
+      <Canvas
+        camera={{ position: [0, 0.7, 5], fov: 25 }}
+        style={{ pointerEvents: 'none', touchAction: 'pan-y' }}
+      >
         <ambientLight intensity={0.4} />
         <directionalLight position={[10, 10, 5]} intensity={0.8} />
         <MiniPC status={status} adopting={adopting} />
         <Environment preset="studio" environmentIntensity={0.15} />
-        <OrbitControls
-          enableZoom={false}
-          enablePan={false}
-          enableRotate={false}
-          autoRotate={false}
-        />
       </Canvas>
     </div>
   );

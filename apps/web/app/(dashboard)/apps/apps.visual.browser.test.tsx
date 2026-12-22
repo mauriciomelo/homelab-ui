@@ -10,6 +10,7 @@ import { produce } from 'immer';
 import { http, HttpResponse } from 'msw';
 import { expect, vi } from 'vitest';
 import { page } from 'vitest/browser';
+import { APP_STATUS } from '@/app/constants';
 import { Route as appsRouteDefinition } from '@/routes/apps';
 import { hideCursor } from './Cursor';
 import {
@@ -23,6 +24,16 @@ import { baseApp, storedVariable } from '@/test-utils/fixtures';
 vi.mock('server-only', () => ({}));
 
 function buildRealisticApps() {
+  const imageByApp: Record<string, string> = {
+    forgejo: 'codeberg.org/forgejo/forgejo:11',
+    frigate: 'ghcr.io/blakeblackshear/frigate:stable',
+    jellyfin: 'lscr.io/linuxserver/jellyfin:latest',
+    opencode: 'ghcr.io/sst/opencode:latest',
+    openwebui: 'ghcr.io/open-webui/open-webui:main',
+    podinfo: 'ghcr.io/stefanprodan/podinfo:6.7.1',
+    syncthing: 'lscr.io/linuxserver/syncthing:latest',
+  };
+
   return [
     'forgejo',
     'frigate',
@@ -34,13 +45,32 @@ function buildRealisticApps() {
   ].map((name) =>
     produce(baseApp, (app) => {
       app.app.metadata.name = name;
+      app.app.spec.image = imageByApp[name] ?? app.app.spec.image;
+
+      if (name === 'forgejo' || name === 'opencode') {
+        app.app.spec.ingress.authentication = { enabled: true };
+      }
+
+      if (name === 'podinfo') {
+        app.status.phase = APP_STATUS.PENDING;
+      }
+
+      if (name === 'syncthing') {
+        app.status.conditions = [
+          {
+            type: 'Reconciled',
+            status: 'False',
+            message: 'Image pull failed. Retrying.',
+          },
+        ];
+      }
+
       if (name !== 'openwebui') {
         return;
       }
 
       app.clusterResourceVersion = '14';
       app.envSecretResourceVersion = '9';
-      app.app.spec.image = 'ghcr.io/open-webui/open-webui:main';
       app.app.spec.ports = [
         { name: 'web', containerPort: 8080 },
         { name: 'metrics', containerPort: 9090 },
@@ -130,19 +160,7 @@ test('renders the Apps page at Galaxy S25 Ultra portrait size', async ({
   worker,
 }) => {
   await page.viewport(412, 891);
-  const apps = [
-    'forgejo',
-    'frigate',
-    'jellyfin',
-    'opencode',
-    'openwebui',
-    'podinfo',
-    'syncthing',
-  ].map((name) =>
-    produce(baseApp, (app) => {
-      app.app.metadata.name = name;
-    }),
-  );
+  const apps = buildRealisticApps();
   worker.use(
     http.post('*/api/app/rpc/apps/watchApps', () =>
       orpcEventStreamResponse([apps]),
@@ -156,9 +174,11 @@ test('renders the Apps page at Galaxy S25 Ultra portrait size', async ({
   await expect
     .element(page.getByRole('heading', { name: 'Apps', exact: true }))
     .toBeInTheDocument();
+  const appsList = page.getByRole('list', { name: 'Installed apps' });
+  await expect.element(appsList).toBeVisible();
   await expect
-    .poll(() => page.getByRole('row').elements().length)
-    .toBe(apps.length + 1);
+    .poll(() => appsList.getByRole('listitem').elements().length)
+    .toBe(apps.length);
   await expect
     .element(page.getByRole('button', { name: 'Create App' }))
     .toBeInTheDocument();
@@ -166,6 +186,9 @@ test('renders the Apps page at Galaxy S25 Ultra portrait size', async ({
     .poll(() => Array.from(document.images).every((image) => image.complete))
     .toBe(true);
   await document.fonts.ready;
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+    window.innerWidth,
+  );
   hideCursor();
 
   const user = userEvent.setup();
@@ -216,16 +239,18 @@ test('opens and scrolls an app edit sheet from the Apps route on mobile', async 
 
   await renderAppsRoute();
 
+  const appsList = page.getByRole('list', { name: 'Installed apps' });
   await expect
-    .poll(() => page.getByRole('row').elements().length)
-    .toBe(apps.length + 1);
+    .poll(() => appsList.getByRole('listitem').elements().length)
+    .toBe(apps.length);
   await expect
     .poll(() => Array.from(document.images).every((image) => image.complete))
     .toBe(true);
   await document.fonts.ready;
 
   const user = userEvent.setup();
-  await user.click(page.getByText('openwebui', { exact: true }));
+  const openwebuiButton = page.getByRole('button', { name: /openwebui/ });
+  await user.click(openwebuiButton);
 
   const dialog = page.getByRole('dialog');
   await expect.element(dialog).toBeVisible();
@@ -267,4 +292,12 @@ test('opens and scrolls an app edit sheet from the Apps route on mobile', async 
 
   await user.click(page.getByRole('button', { name: 'Close', exact: true }));
   await expect.element(dialog).not.toBeInTheDocument();
+  await expect
+    .poll(() => document.activeElement)
+    .toBe(openwebuiButton.element());
+
+  await page.viewport(360, 740);
+  await expect
+    .poll(() => document.documentElement.scrollWidth <= window.innerWidth)
+    .toBe(true);
 });

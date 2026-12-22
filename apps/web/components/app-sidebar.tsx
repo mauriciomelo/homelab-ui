@@ -54,7 +54,7 @@ export function AppSideBar() {
       collapsible="icon"
       className="static h-full md:[&_[data-slot=sidebar-inner]]:bg-gray-50 md:[&_[data-slot=sidebar-inner]]:p-2"
     >
-      <SidebarHeader className="md:mb-4 md:gap-0 md:p-0">
+      <SidebarHeader className="border-sidebar-border border-b px-3 py-2.5 md:mb-4 md:gap-0 md:border-b-0 md:p-0">
         <Button
           variant="ghost"
           className="hidden w-12 md:inline-flex"
@@ -63,19 +63,23 @@ export function AppSideBar() {
         >
           {open ? <PanelLeftClose /> : <PanelLeftOpen />}
         </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="self-end md:hidden"
-          aria-label="Close navigation"
-          onClick={() => setOpenMobile(false)}
-        >
-          <X />
-        </Button>
+        <div className="flex items-center justify-between pl-1 md:hidden">
+          <span className="text-sm font-semibold tracking-tight text-gray-900">
+            Tesselar
+          </span>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Close navigation"
+            onClick={() => setOpenMobile(false)}
+          >
+            <X />
+          </Button>
+        </div>
       </SidebarHeader>
-      <SidebarContent>
-        <SidebarGroup className="md:p-0">
-          <SidebarMenu className="md:gap-0">
+      <SidebarContent className="px-2 py-2 md:p-0">
+        <SidebarGroup className="p-0">
+          <SidebarMenu className="gap-1 md:gap-0">
             <SidebarButton
               icon={pathMap['/'].icon}
               title={pathMap['/'].title}
@@ -94,7 +98,7 @@ export function AppSideBar() {
           </SidebarMenu>
         </SidebarGroup>
       </SidebarContent>
-      <SidebarFooter className="md:p-0">
+      <SidebarFooter className="border-sidebar-border border-t p-2 md:border-t-0 md:p-0">
         <SidebarMenu className="md:gap-0">
           <SidebarButton
             icon={pathMap['/settings'].icon}

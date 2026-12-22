@@ -29,10 +29,11 @@ type AppFormSheetProps = {
   session: AppFormSheetSession | null;
   onSessionChange: (session: AppFormSheetSession | null) => void;
   onOpenChange: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
 };
 
 export function AppFormSheet(props: AppFormSheetProps) {
-  const { session } = props;
+  const { session, onCloseAutoFocus } = props;
   return (
     <Sheet open={props.open} onOpenChange={props.onOpenChange}>
       <SheetContent
@@ -49,6 +50,7 @@ export function AppFormSheet(props: AppFormSheetProps) {
             }
           }
         }}
+        onCloseAutoFocus={onCloseAutoFocus}
         className="bg-muted w-full max-w-full gap-0 focus:outline-none sm:max-w-[680px] sm:gap-4"
       >
         {props.open && session ? (

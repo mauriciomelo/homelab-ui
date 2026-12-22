@@ -18,7 +18,7 @@ export function Status({
     <span className="relative flex size-2">
       <span
         className={cn(shared, 'absolute opacity-50', {
-          'animate-ping': animate,
+          'motion-safe:animate-ping': animate,
         })}
       ></span>
       <span className={cn(shared, 'relative')}></span>

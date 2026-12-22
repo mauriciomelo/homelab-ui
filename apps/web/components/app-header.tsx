@@ -18,13 +18,13 @@ export function AppHeader() {
         // @ts-expect-error electron types are not available in this context
         appRegion: 'drag',
       }}
-      className="flex h-20 w-full shrink-0 items-center gap-2 bg-gray-100 transition-[width,height] ease-linear md:shrink"
+      className="sticky top-0 z-30 flex h-14 w-full shrink-0 items-center gap-2 border-b border-gray-200/80 bg-gray-100/95 backdrop-blur-xs transition-[width,height] ease-linear md:static md:h-20 md:shrink md:border-b-0 md:bg-gray-100 md:backdrop-blur-none"
     >
-      <div className="flex w-full min-w-0 items-center gap-2 px-4">
+      <div className="flex w-full min-w-0 items-center gap-2 px-3 md:px-4">
         <Button
           variant="ghost"
           size="icon"
-          className="md:hidden"
+          className="-ml-1 shrink-0 md:hidden"
           aria-label="Open navigation"
           aria-expanded={sidebar.openMobile}
           onClick={sidebar.toggleSidebar}
@@ -43,7 +43,7 @@ export function AppHeader() {
         ></div>
         <h1
           id="app-bar-title"
-          className="shrink-0 text-2xl font-light text-gray-600"
+          className="shrink-0 text-lg font-medium text-gray-800 md:text-2xl md:font-light md:text-gray-600"
         >
           {pageInfo.title}
         </h1>
@@ -51,13 +51,13 @@ export function AppHeader() {
         <div className="grow-1"></div>
 
         <div
-          className="flex min-w-0 items-center gap-2 md:gap-5"
+          className="flex min-w-0 shrink items-center gap-2 md:shrink-0 md:gap-5"
           // @ts-expect-error electron types are not available in this context
           style={{ appRegion: 'no-drag' }}
         >
           <ClusterSwitcher />
 
-          <Avatar>
+          <Avatar className="shrink-0">
             <AvatarImage
               src="https://github.com/mauriciomelo.png"
               alt="@mauriciomelo"
