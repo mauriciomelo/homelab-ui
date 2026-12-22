@@ -631,6 +631,19 @@ describe('Devices Page', () => {
     const detailsTriggerEl = detailsTrigger.element();
     await user.click(detailsTrigger);
     await expect.element(page.getByText('Device details')).toBeVisible();
+
+    const miniPcSceneEl = page.getByTestId('mini-pc-scene').element();
+    expect(window.getComputedStyle(miniPcSceneEl).pointerEvents).toBe('none');
+    await expect
+      .poll(() => miniPcSceneEl.querySelector('canvas'))
+      .not.toBeNull();
+    const canvasEl = miniPcSceneEl.querySelector('canvas');
+    expect(canvasEl).not.toBeNull();
+    if (canvasEl) {
+      expect(window.getComputedStyle(canvasEl).pointerEvents).toBe('none');
+      expect(window.getComputedStyle(canvasEl).touchAction).not.toBe('none');
+    }
+
     await expect
       .element(page.getByRole('button', { name: 'Factory Reset' }))
       .toBeDisabled();
@@ -645,6 +658,203 @@ describe('Devices Page', () => {
     await user.click(page.getByRole('button', { name: 'Close', exact: true }));
     await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
     await expect.poll(() => document.activeElement).toBe(detailsTriggerEl);
+  });
+
+  test('disables Factory Reset confirmation if eligibility changes while dialog is open', async ({
+    worker,
+  }) => {
+    await page.viewport(412, 891);
+    const user = userEvent.setup();
+    let isMasterNow = false;
+    let resetCalled = false;
+
+    const workerNode = produce(baseClusterNode, (draft) => {
+      draft.name = 'worker-node';
+      draft.ip = '192.168.1.31';
+      draft.isMaster = false;
+      draft.status = DEVICE_STATUS.HEALTHY;
+    });
+
+    const discoveredPortNode = produce(baseDiscoveredNode, (draft) => {
+      draft.name = workerNode.name;
+      draft.ip = workerNode.ip;
+      draft.port = 4010;
+    });
+
+    worker.use(
+      http.post('*/api/control-plane/rpc/devices/list', () =>
+        orpcJsonResponse([{ ...workerNode, isMaster: isMasterNow }]),
+      ),
+      http.post('*/api/control-plane/rpc/devices/discoveredNodes', () =>
+        orpcJsonResponse([[discoveredPortNode.ip, discoveredPortNode]]),
+      ),
+      http.post('*/api/app/rpc/apps/list', () => orpcJsonResponse([])),
+      http.post('*/api/control-plane/rpc/devices/reset', () => {
+        resetCalled = true;
+        return orpcJsonResponse(null);
+      }),
+    );
+
+    await renderWithProviders(
+      <Devices
+        devicesPollIntervalMs={50}
+        discoveredNodesPollIntervalMs={50}
+        appsPollIntervalMs={5000}
+      />,
+    );
+
+    await user.click(page.getByRole('button', { name: /^worker-node/ }));
+    await user.click(page.getByRole('button', { name: 'Factory Reset' }));
+
+    const confirmButton = page.getByRole('button', { name: 'Reset Device' });
+    await expect.element(confirmButton).toBeEnabled();
+
+    isMasterNow = true;
+
+    await expect.element(confirmButton).toBeDisabled();
+    await expect
+      .element(page.getByText('Control plane nodes cannot be factory reset.'))
+      .toBeVisible();
+    expect(resetCalled).toBe(false);
+  });
+
+  test('surfaces discovery and app placement failures and distinguishes loading from empty in Device Details', async ({
+    worker,
+  }) => {
+    await page.viewport(412, 891);
+    const user = userEvent.setup();
+    let discoveredShouldFail = true;
+    let appsAttempt = 0;
+    let resolveInitialApps: (() => void) | undefined;
+
+    const workerNode = produce(baseClusterNode, (draft) => {
+      draft.name = 'worker-node';
+      draft.ip = '192.168.1.31';
+      draft.isMaster = false;
+      draft.status = DEVICE_STATUS.HEALTHY;
+    });
+
+    const newDiscovered = produce(baseDiscoveredNode, (draft) => {
+      draft.name = 'mini-node-3';
+      draft.ip = '192.168.1.45';
+      draft.port = 4045;
+    });
+
+    worker.use(
+      http.post('*/api/control-plane/rpc/devices/list', () =>
+        orpcJsonResponse([workerNode]),
+      ),
+      http.post('*/api/control-plane/rpc/devices/discoveredNodes', () => {
+        if (discoveredShouldFail) {
+          return new Response(null, { status: 500 });
+        }
+        return orpcJsonResponse([[newDiscovered.ip, newDiscovered]]);
+      }),
+      http.post('*/api/app/rpc/apps/list', async () => {
+        appsAttempt += 1;
+        if (appsAttempt === 1) {
+          await new Promise<void>((resolve) => {
+            resolveInitialApps = resolve;
+          });
+          return orpcJsonResponse([]);
+        }
+        return new Response(null, { status: 500 });
+      }),
+    );
+
+    await renderWithProviders(
+      <Devices
+        devicesPollIntervalMs={60000}
+        discoveredNodesPollIntervalMs={60000}
+        appsPollIntervalMs={60000}
+      />,
+    );
+
+    await expect.poll(() => typeof resolveInitialApps).toBe('function');
+
+    await user.click(page.getByRole('button', { name: /^worker-node/ }));
+    await expect.element(page.getByText('Device details')).toBeVisible();
+    await expect
+      .element(page.getByLabelText('Loading running apps'))
+      .toBeVisible();
+    expect(page.getByText('No running apps yet').elements()).toHaveLength(0);
+
+    resolveInitialApps?.();
+    await expect.element(page.getByText('No running apps yet')).toBeVisible();
+
+    await user.click(page.getByRole('button', { name: 'Close', exact: true }));
+    await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+
+    await expect
+      .element(
+        page.getByText(
+          'Local device discovery failed. Newly available devices may not appear.',
+        ),
+      )
+      .toBeVisible();
+
+    discoveredShouldFail = false;
+    await user.click(page.getByRole('button', { name: 'Retry' }));
+
+    await expect.element(page.getByText('mini-node-3')).toBeVisible();
+    await expect
+      .element(
+        page.getByText(
+          'App placements refresh failed. Showing last known apps.',
+        ),
+      )
+      .toBeVisible();
+  });
+
+  test('restores focus to the triggering mobile actions menu button across devices', async ({
+    worker,
+  }) => {
+    await page.viewport(412, 891);
+    const user = userEvent.setup();
+
+    const alphaNode = produce(baseClusterNode, (draft) => {
+      draft.name = 'alpha-node';
+      draft.ip = '192.168.1.21';
+      draft.status = DEVICE_STATUS.HEALTHY;
+    });
+    const betaNode = produce(baseClusterNode, (draft) => {
+      draft.name = 'beta-node';
+      draft.ip = '192.168.1.22';
+      draft.isMaster = false;
+      draft.status = DEVICE_STATUS.HEALTHY;
+    });
+
+    worker.use(
+      ...mockDevicesQueries({
+        clusterNodes: [alphaNode, betaNode],
+        discoveredNodes: [],
+        apps: [],
+      }),
+    );
+
+    await renderWithProviders(<Devices />);
+
+    const alphaTrigger = page.getByRole('button', { name: /^alpha-node/ });
+    await expect.element(alphaTrigger).toBeVisible();
+    const alphaTriggerEl = alphaTrigger.element();
+
+    await user.click(alphaTrigger);
+    await expect.element(page.getByText('Device details')).toBeVisible();
+    await user.click(page.getByRole('button', { name: 'Close', exact: true }));
+    await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+    await expect.poll(() => document.activeElement).toBe(alphaTriggerEl);
+
+    const betaActionsButton = page.getByRole('button', {
+      name: 'Actions for beta-node',
+    });
+    const betaActionsEl = betaActionsButton.element();
+
+    await user.click(betaActionsButton);
+    await user.click(page.getByRole('menuitem', { name: 'View Details' }));
+    await expect.element(page.getByText('Device details')).toBeVisible();
+    await user.click(page.getByRole('button', { name: 'Close', exact: true }));
+    await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+    await expect.poll(() => document.activeElement).toBe(betaActionsEl);
   });
 
   test('does not classify discovered nodes as adoptable while devices list is delayed or failed', async ({

@@ -38,18 +38,20 @@ const initialAppItems: PublishedAppBundle[] = [];
 
 function MobileAppsListBody({
   apps,
+  hasData,
   isPending,
   isError,
   onRetry,
   onEdit,
 }: {
   apps: PublishedAppBundle[];
+  hasData: boolean;
   isPending: boolean;
   isError: boolean;
   onRetry: () => void;
   onEdit: (app: PublishedAppBundle, trigger: HTMLElement | null) => void;
 }) {
-  if (isPending && apps.length === 0) {
+  if (isPending && !hasData) {
     return (
       <div
         aria-label="Loading apps"
@@ -69,7 +71,7 @@ function MobileAppsListBody({
     );
   }
 
-  if (isError && apps.length === 0) {
+  if (isError && !hasData) {
     return (
       <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-red-200 bg-white px-6 py-8 text-center">
         <div className="space-y-1">
@@ -291,7 +293,7 @@ export function Apps() {
       streamFn: async () => appOrpcClient.apps.watchApps(),
       initialValue: initialAppItems,
       reducer: (_previous, nextItems) => nextItems,
-      refetchMode: 'reset',
+      refetchMode: 'append',
     }),
   });
 
@@ -299,7 +301,7 @@ export function Apps() {
     null,
   );
   const appItems = watchedApps.data ?? [];
-  const hasLoaded = watchedApps.isSuccess || appItems.length > 0;
+  const hasData = watchedApps.data !== undefined;
 
   const handleCreateApp = (trigger?: HTMLElement | null) => {
     lastTriggerRef.current = trigger ?? null;
@@ -330,7 +332,7 @@ export function Apps() {
                 <MobileAppsSummary
                   apps={appItems}
                   isPending={watchedApps.isPending}
-                  hasLoaded={hasLoaded}
+                  hasLoaded={hasData}
                 />
               </div>
               <Button
@@ -343,7 +345,7 @@ export function Apps() {
               </Button>
             </div>
 
-            {watchedApps.isError && appItems.length > 0 ? (
+            {watchedApps.isError && hasData ? (
               <Alert
                 variant="destructive"
                 className="flex items-center justify-between gap-2 rounded-xl py-2.5"
@@ -363,6 +365,7 @@ export function Apps() {
 
             <MobileAppsListBody
               apps={appItems}
+              hasData={hasData}
               isPending={watchedApps.isPending}
               isError={watchedApps.isError}
               onRetry={() => void watchedApps.refetch()}

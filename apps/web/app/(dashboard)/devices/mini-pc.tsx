@@ -108,8 +108,14 @@ export function MiniPCScene({
   adopting: boolean;
 }) {
   return (
-    <div className="pointer-events-none h-[150px] w-full overflow-hidden rounded-lg select-none">
-      <Canvas camera={{ position: [0, 0.7, 5], fov: 25 }}>
+    <div
+      data-testid="mini-pc-scene"
+      className="pointer-events-none h-[150px] w-full overflow-hidden rounded-lg select-none [&_*]:pointer-events-none!"
+    >
+      <Canvas
+        camera={{ position: [0, 0.7, 5], fov: 25 }}
+        style={{ pointerEvents: 'none', touchAction: 'pan-y' }}
+      >
         <ambientLight intensity={0.4} />
         <directionalLight position={[10, 10, 5]} intensity={0.8} />
         <MiniPC status={status} adopting={adopting} />

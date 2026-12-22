@@ -144,11 +144,13 @@ function DevicesSummaryTile({
   total,
   healthy,
   discovered,
+  discoveryError,
 }: {
   state: QueryLoadState;
   total: number;
   healthy: number;
   discovered: number;
+  discoveryError: boolean;
 }) {
   let content: React.ReactNode;
   if (state === 'loading') {
@@ -166,6 +168,17 @@ function DevicesSummaryTile({
       </div>
     );
   } else {
+    let discoveryNote: React.ReactNode = null;
+    if (discovered > 0) {
+      discoveryNote = (
+        <span className="font-medium text-blue-600">+{discovered} new</span>
+      );
+    } else if (discoveryError) {
+      discoveryNote = (
+        <span className="font-medium text-red-600">Discovery error</span>
+      );
+    }
+
     content = (
       <>
         <div className="text-2xl font-semibold text-gray-900">{total}</div>
@@ -177,9 +190,7 @@ function DevicesSummaryTile({
             />
             {healthy} healthy
           </span>
-          {discovered > 0 ? (
-            <span className="font-medium text-blue-600">+{discovered} new</span>
-          ) : null}
+          {discoveryNote}
         </div>
       </>
     );
@@ -379,6 +390,24 @@ function DashboardNodesSection({
   );
 }
 
+function getDashboardErrorMessage({
+  appsError,
+  devicesError,
+  discoveredError,
+}: {
+  appsError: boolean;
+  devicesError: boolean;
+  discoveredError: boolean;
+}): string | null {
+  if (appsError || devicesError) {
+    return 'Some cluster metrics could not be loaded.';
+  }
+  if (discoveredError) {
+    return 'Local device discovery failed. Newly available devices may not appear.';
+  }
+  return null;
+}
+
 export function Dashboard() {
   const appsQuery = useQuery({
     ...appOrpc.apps.list.queryOptions(),
@@ -421,7 +450,11 @@ export function Dashboard() {
     devicesQuery.isError,
     Boolean(devicesQuery.data),
   );
-  const hasAnyError = appsQuery.isError || devicesQuery.isError;
+  const errorMessage = getDashboardErrorMessage({
+    appsError: appsQuery.isError,
+    devicesError: devicesQuery.isError,
+    discoveredError: discoveredQuery.isError,
+  });
 
   const handleRetryAll = () => {
     if (appsQuery.isError) {
@@ -447,13 +480,13 @@ export function Dashboard() {
           </p>
         </div>
 
-        {hasAnyError ? (
+        {errorMessage ? (
           <Alert
             variant="destructive"
             className="flex items-center justify-between gap-3 rounded-xl py-2.5"
           >
             <AlertDescription className="text-xs">
-              Some cluster metrics could not be loaded.
+              {errorMessage}
             </AlertDescription>
             <Button size="sm" variant="outline" onClick={handleRetryAll}>
               <RotateCcw className="mr-1.5 size-3.5" />
@@ -474,6 +507,7 @@ export function Dashboard() {
             total={devices.length}
             healthy={healthyDevicesCount}
             discovered={discoveredCount}
+            discoveryError={discoveredQuery.isError}
           />
         </div>
 

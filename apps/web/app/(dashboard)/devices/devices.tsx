@@ -106,9 +106,58 @@ type DevicesProps = {
   appsPollIntervalMs?: number;
 };
 
+type AppsQueryState = 'loading' | 'error' | 'stale' | 'ready';
+
 type ResetEligibility =
   | { allowed: true }
   | { allowed: false; reason: string };
+
+function getDevicesRefreshWarning({
+  devicesError,
+  discoveredError,
+  appsError,
+  hasNodes,
+  hasAppsData,
+}: {
+  devicesError: boolean;
+  discoveredError: boolean;
+  appsError: boolean;
+  hasNodes: boolean;
+  hasAppsData: boolean;
+}): string | null {
+  if (devicesError && !hasNodes) {
+    return null;
+  }
+
+  const failedParts: string[] = [];
+  if (devicesError && hasNodes) {
+    failedParts.push('device status');
+  }
+  if (discoveredError) {
+    failedParts.push('local discovery');
+  }
+  if (appsError) {
+    failedParts.push('app placements');
+  }
+
+  if (failedParts.length === 0) {
+    return null;
+  }
+
+  if (failedParts.length === 1) {
+    if (devicesError) {
+      return 'Device refresh failed. Showing last known nodes.';
+    }
+    if (discoveredError) {
+      return 'Local device discovery failed. Newly available devices may not appear.';
+    }
+    return hasAppsData
+      ? 'App placements refresh failed. Showing last known apps.'
+      : "Couldn't load running apps for devices.";
+  }
+
+  return `Couldn't refresh ${failedParts.join(' and ')}. Showing last known data.`;
+}
 
 function getDeviceResetEligibility(
   device: DeviceWithStatus,
@@ -262,7 +311,7 @@ function MobileDeviceCardFooter({
   deviceIsNew: boolean;
   deviceApps: PublishedAppBundle[];
   allApps: PublishedAppBundle[];
-  appsState: 'loading' | 'error' | 'ready';
+  appsState: AppsQueryState;
   isAdopting: boolean;
   onAdopt: (device: DeviceWithStatus) => void;
   onOpenDetails: (device: DeviceWithStatus, trigger: HTMLElement | null) => void;
@@ -307,8 +356,13 @@ function MobileDeviceCardFooter({
   if (deviceApps.length > 0) {
     return (
       <div className="space-y-2">
-        <div className="text-xs font-medium text-gray-500">
-          Running Apps ({deviceApps.length})
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="font-medium text-gray-500">
+            Running Apps ({deviceApps.length})
+          </span>
+          {appsState === 'stale' ? (
+            <span className="text-red-600">May be outdated</span>
+          ) : null}
         </div>
         <NodeApps
           apps={allApps}
@@ -323,7 +377,12 @@ function MobileDeviceCardFooter({
 
   return (
     <div className="flex items-center justify-between text-xs text-gray-500">
-      <span>No running apps</span>
+      <span>
+        No running apps
+        {appsState === 'stale' ? (
+          <span className="text-red-600"> · May be outdated</span>
+        ) : null}
+      </span>
       <button
         type="button"
         onClick={(event) => onOpenDetails(device, event.currentTarget)}
@@ -352,7 +411,7 @@ function MobileDevicesListBody({
 }: {
   nodes: DeviceWithStatus[];
   apps: PublishedAppBundle[];
-  appsState: 'loading' | 'error' | 'ready';
+  appsState: AppsQueryState;
   isPending: boolean;
   isError: boolean;
   isResetting: boolean;
@@ -363,6 +422,8 @@ function MobileDevicesListBody({
   onDrain: (name: string) => void;
   onAdopt: (device: DeviceWithStatus) => void;
 }) {
+  const actionButtonRefs = useRef(new Map<string, HTMLButtonElement>());
+
   if (isPending && nodes.length === 0) {
     return (
       <div aria-label="Loading devices" className="flex flex-col gap-3">
@@ -477,6 +538,13 @@ function MobileDevicesListBody({
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button
+                      ref={(element) => {
+                        if (element) {
+                          actionButtonRefs.current.set(device.ip, element);
+                        } else {
+                          actionButtonRefs.current.delete(device.ip);
+                        }
+                      }}
                       type="button"
                       variant="ghost"
                       size="icon"
@@ -488,7 +556,12 @@ function MobileDevicesListBody({
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
                     <DropdownMenuItem
-                      onClick={() => onOpenDetails(device, null)}
+                      onClick={() =>
+                        onOpenDetails(
+                          device,
+                          actionButtonRefs.current.get(device.ip) ?? null,
+                        )
+                      }
                     >
                       View Details
                     </DropdownMenuItem>
@@ -500,7 +573,12 @@ function MobileDevicesListBody({
                     <DropdownMenuItem
                       variant="destructive"
                       disabled={!resetEligibility.allowed}
-                      onClick={() => onOpenReset(device, null)}
+                      onClick={() =>
+                        onOpenReset(
+                          device,
+                          actionButtonRefs.current.get(device.ip) ?? null,
+                        )
+                      }
                     >
                       <RotateCcw />
                       Factory Reset
@@ -559,6 +637,7 @@ function MobileDevicesList({
   appsState,
   isPending,
   isError,
+  warningMessage,
   isResetting,
   isAdopting,
   onRetry,
@@ -571,9 +650,10 @@ function MobileDevicesList({
   adoptedCount: number;
   discoveredCount: number;
   apps: PublishedAppBundle[];
-  appsState: 'loading' | 'error' | 'ready';
+  appsState: AppsQueryState;
   isPending: boolean;
   isError: boolean;
+  warningMessage: string | null;
   isResetting: boolean;
   isAdopting: boolean;
   onRetry: () => void;
@@ -602,13 +682,13 @@ function MobileDevicesList({
         )}
       </div>
 
-      {isError && nodes.length > 0 ? (
+      {warningMessage ? (
         <Alert
           variant="destructive"
           className="flex items-center justify-between gap-2 rounded-xl py-2.5"
         >
           <AlertDescription className="text-xs">
-            Device refresh failed. Showing last known nodes.
+            {warningMessage}
           </AlertDescription>
           <Button size="sm" variant="outline" onClick={onRetry}>
             Retry
@@ -757,6 +837,62 @@ function DesktopDevicesTable({
   );
 }
 
+function DeviceDetailsRunningApps({
+  deviceName,
+  apps,
+  runningApps,
+  appsState,
+  isMobile,
+}: {
+  deviceName: string;
+  apps: PublishedAppBundle[];
+  runningApps: PublishedAppBundle[];
+  appsState: AppsQueryState;
+  isMobile: boolean;
+}) {
+  if (appsState === 'loading') {
+    return (
+      <Skeleton
+        aria-label="Loading running apps"
+        className="h-5 w-28"
+      />
+    );
+  }
+
+  if (appsState === 'error') {
+    return <div className="text-sm text-red-600">Apps unavailable</div>;
+  }
+
+  if (runningApps.length > 0) {
+    return (
+      <div className="flex flex-col gap-1.5">
+        <NodeApps
+          className={isMobile ? 'size-4' : 'size-6'}
+          apps={apps}
+          node={deviceName}
+          interactiveMode={isMobile ? 'dropdown' : 'context'}
+        />
+        {appsState === 'stale' ? (
+          <span className="text-xs text-red-600">
+            App placements refresh failed. Showing last known apps.
+          </span>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-1 text-sm text-gray-500">
+      <span>No running apps yet</span>
+      {appsState === 'stale' ? (
+        <span className="text-xs text-red-600">
+          App placements refresh failed. Showing last known apps.
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 function DeviceDetailsSheet({
   open,
   device,
@@ -775,7 +911,7 @@ function DeviceDetailsSheet({
   open: boolean;
   device?: DeviceWithStatus;
   apps: PublishedAppBundle[];
-  appsState: 'loading' | 'error' | 'ready';
+  appsState: AppsQueryState;
   isMobile: boolean;
   isAdopting: boolean;
   isDraining: boolean;
@@ -896,20 +1032,13 @@ function DeviceDetailsSheet({
                 Running Apps
               </h4>
               <div className="flex flex-wrap gap-2">
-                {runningApps.length > 0 ? (
-                  <NodeApps
-                    className={isMobile ? 'size-4' : 'size-6'}
-                    apps={apps}
-                    node={device.name}
-                    interactiveMode={isMobile ? 'dropdown' : 'context'}
-                  />
-                ) : (
-                  <div className="text-sm text-gray-500">
-                    {appsState === 'error'
-                      ? 'Apps unavailable'
-                      : 'No running apps yet'}
-                  </div>
-                )}
+                <DeviceDetailsRunningApps
+                  deviceName={device.name}
+                  apps={apps}
+                  runningApps={runningApps}
+                  appsState={appsState}
+                  isMobile={isMobile}
+                />
               </div>
             </div>
 
@@ -1057,20 +1186,28 @@ export function Devices({
 
   const selected = nodes.find((node) => node.ip === selectedId);
 
-  let appsState: 'loading' | 'error' | 'ready' = 'ready';
+  let appsState: AppsQueryState = 'ready';
   if (apps.isPending) {
     appsState = 'loading';
   } else if (apps.isError && !apps.data) {
     appsState = 'error';
+  } else if (apps.isError) {
+    appsState = 'stale';
   }
+
+  const warningMessage = getDevicesRefreshWarning({
+    devicesError: devices.isError,
+    discoveredError: discoveredNodes.isError,
+    appsError: apps.isError,
+    hasNodes: nodes.length > 0,
+    hasAppsData: Boolean(apps.data),
+  });
 
   const handleOpenNodeDetails = (
     node: DeviceWithStatus,
     trigger?: HTMLElement | null,
   ) => {
-    if (trigger) {
-      lastTriggerRef.current = trigger;
-    }
+    lastTriggerRef.current = trigger ?? null;
     setSelectedId(node.ip);
     setActiveModal('nodeDetails');
   };
@@ -1081,9 +1218,7 @@ export function Devices({
     if (!getDeviceResetEligibility(node, isResetting).allowed) {
       return;
     }
-    if (trigger) {
-      lastTriggerRef.current = trigger;
-    }
+    lastTriggerRef.current = trigger ?? null;
     setSelectedId(node.ip);
     setActiveModal('resetNode');
   };
@@ -1105,6 +1240,7 @@ export function Devices({
             appsState={appsState}
             isPending={devices.isPending}
             isError={devices.isError}
+            warningMessage={warningMessage}
             isResetting={isResetting}
             isAdopting={adoptDeviceMutation.isPending}
             onRetry={() => {
@@ -1118,23 +1254,45 @@ export function Devices({
             }}
           />
         ) : (
-          <DesktopDevicesTable
-            nodes={nodes}
-            apps={apps.data ?? []}
-            isResetting={isResetting}
-            isAdopting={adoptDeviceMutation.isPending}
-            onOpenDetails={handleOpenNodeDetails}
-            onOpenReset={handleOpenResetNode}
-            onDrain={(name) => drainCurrentNodeAppsMutation.mutate({ name })}
-            onAdopt={(device) => {
-              void handleAdoptDevice(device);
-            }}
-          />
+          <div className="space-y-4">
+            {warningMessage ? (
+              <Alert
+                variant="destructive"
+                className="flex items-center justify-between gap-2 rounded-xl py-2.5"
+              >
+                <AlertDescription className="text-xs">
+                  {warningMessage}
+                </AlertDescription>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    void invalidateQueries();
+                  }}
+                >
+                  Retry
+                </Button>
+              </Alert>
+            ) : null}
+            <DesktopDevicesTable
+              nodes={nodes}
+              apps={apps.data ?? []}
+              isResetting={isResetting}
+              isAdopting={adoptDeviceMutation.isPending}
+              onOpenDetails={handleOpenNodeDetails}
+              onOpenReset={handleOpenResetNode}
+              onDrain={(name) => drainCurrentNodeAppsMutation.mutate({ name })}
+              onAdopt={(device) => {
+                void handleAdoptDevice(device);
+              }}
+            />
+          </div>
         )}
 
         <ResetDeviceDialog
           open={activeModal === 'resetNode'}
           device={selected}
+          isResetting={isResetting}
           close={handleCloseModal}
         />
 
@@ -1168,10 +1326,12 @@ export function Devices({
 
 function ResetDeviceDialog({
   device,
+  isResetting,
   close,
   open,
 }: {
-  device?: Device;
+  device?: DeviceWithStatus;
+  isResetting: boolean;
   open: boolean;
   close?: () => void;
 }) {
@@ -1195,14 +1355,23 @@ function ResetDeviceDialog({
     controlPlaneOrpc.devices.reset.mutationOptions(),
   );
 
+  const resetEligibility: ResetEligibility = device
+    ? getDeviceResetEligibility(device, isResetting)
+    : { allowed: false, reason: 'This device is no longer available.' };
+
   const canConfirmReset =
-    Boolean(device) &&
-    typeof device?.port === 'number' &&
-    !resetDeviceMutation.isPending;
+    resetEligibility.allowed && !resetDeviceMutation.isPending;
 
   const handleDelete = async (event: React.MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
-    if (!device || typeof device.port !== 'number') {
+    if (!device) {
+      return;
+    }
+    const currentEligibility = getDeviceResetEligibility(
+      device,
+      isResetting || resetDeviceMutation.isPending,
+    );
+    if (!currentEligibility.allowed || typeof device.port !== 'number') {
       return;
     }
     await resetDeviceMutation.mutateAsync({
@@ -1232,6 +1401,11 @@ function ResetDeviceDialog({
             permanently deleted, and the device will be restored to factory
             settings.
           </AlertDialogDescription>
+          {!resetEligibility.allowed && !resetDeviceMutation.isPending ? (
+            <p role="alert" className="text-sm text-red-600">
+              {resetEligibility.reason}
+            </p>
+          ) : null}
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel disabled={resetDeviceMutation.isPending}>
