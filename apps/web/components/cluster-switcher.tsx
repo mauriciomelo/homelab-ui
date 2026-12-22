@@ -31,19 +31,19 @@ export function ClusterSwitcher() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button className="text-gray hover:bg-sidebar data-[state=open]:text-sidebar-accent-foreground min-w-0 shrink bg-gray-200 md:shrink-0">
-          <div className="flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg text-gray-500">
-            <activeTeam.logo className="size-4" />
+        <Button className="text-gray hover:bg-sidebar data-[state=open]:text-sidebar-accent-foreground h-8 max-w-[196px] min-w-0 shrink gap-1.5 rounded-full bg-gray-200/80 px-2.5 text-xs md:h-9 md:max-w-none md:shrink-0 md:gap-2 md:rounded-md md:bg-gray-200 md:px-4 md:text-sm">
+          <div className="flex aspect-square size-5 shrink-0 items-center justify-center rounded-lg text-gray-500 md:size-8">
+            <activeTeam.logo className="size-3.5 md:size-4" />
           </div>
-          <div className="grid min-w-0 flex-1 text-left text-sm leading-tight">
+          <div className="grid min-w-0 flex-1 text-left text-xs leading-tight md:text-sm">
             <span className="truncate font-medium">{activeTeam.name}</span>
           </div>
-          <ChevronsUpDown className="ml-auto" />
+          <ChevronsUpDown className="ml-auto size-3.5 shrink-0 md:size-4" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
         className="w-(--radix-dropdown-menu-trigger-width) min-w-56 rounded-lg"
-        align="start"
+        align="end"
         side={'bottom'}
         sideOffset={4}
       >

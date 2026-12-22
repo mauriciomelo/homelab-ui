@@ -564,4 +564,169 @@ describe('Devices Page', () => {
       })
       .toBeGreaterThan(countWhileResetPending);
   });
+
+  test('supports touch actions menu and app restart on mobile viewports', async ({
+    worker,
+  }) => {
+    await page.viewport(412, 891);
+    const user = userEvent.setup();
+    let drainPayload: unknown;
+    let restartPayload: unknown;
+
+    const workerNode = produce(baseClusterNode, (draft) => {
+      draft.name = 'worker-node';
+      draft.ip = '192.168.1.31';
+      draft.isMaster = false;
+      draft.status = DEVICE_STATUS.HEALTHY;
+    });
+
+    const appOnWorker = produce(baseApp, (draft) => {
+      draft.app.metadata.name = 'app-worker';
+      draft.status.placements = [{ nodeName: 'worker-node' }];
+    });
+
+    worker.use(
+      ...mockDevicesQueries({
+        clusterNodes: [workerNode],
+        discoveredNodes: [],
+        apps: [appOnWorker],
+      }),
+      http.post(
+        '*/api/control-plane/rpc/devices/drainCurrentNodeApps',
+        async ({ request }) => {
+          drainPayload = await readOrpcInput(request);
+          return orpcJsonResponse(null);
+        },
+      ),
+      http.post(
+        '*/api/control-plane/rpc/devices/restartApp',
+        async ({ request }) => {
+          restartPayload = await readOrpcInput(request);
+          return orpcJsonResponse(null);
+        },
+      ),
+    );
+
+    await renderWithProviders(<Devices />);
+
+    await expect
+      .element(page.getByRole('list', { name: 'Cluster devices' }))
+      .toBeVisible();
+
+    await user.click(
+      page.getByRole('button', { name: 'Actions for worker-node' }),
+    );
+    await user.click(page.getByRole('menuitem', { name: 'Drain' }));
+    await expect.poll(() => drainPayload).toEqual({ name: 'worker-node' });
+
+    await user.click(
+      page.getByRole('button', { name: 'app-worker actions' }),
+    );
+    await user.click(page.getByRole('menuitem', { name: 'Restart App' }));
+    await expect.poll(() => restartPayload).toEqual({ name: 'app-worker' });
+    await expect.element(page.getByRole('menu')).not.toBeInTheDocument();
+
+    const detailsTrigger = page.getByRole('button', { name: /^worker-node/ });
+    await expect.element(detailsTrigger).toBeVisible();
+    const detailsTriggerEl = detailsTrigger.element();
+    await user.click(detailsTrigger);
+    await expect.element(page.getByText('Device details')).toBeVisible();
+    await expect
+      .element(page.getByRole('button', { name: 'Factory Reset' }))
+      .toBeDisabled();
+    await expect
+      .element(
+        page.getByText(
+          'Factory reset is unavailable until this device is reachable via local discovery.',
+        ),
+      )
+      .toBeVisible();
+
+    await user.click(page.getByRole('button', { name: 'Close', exact: true }));
+    await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+    await expect.poll(() => document.activeElement).toBe(detailsTriggerEl);
+  });
+
+  test('does not classify discovered nodes as adoptable while devices list is delayed or failed', async ({
+    worker,
+  }) => {
+    await page.viewport(412, 891);
+    let resolveDevicesList: (() => void) | undefined;
+
+    const existingNode = produce(baseClusterNode, (draft) => {
+      draft.name = 'existing-node';
+      draft.ip = '192.168.1.50';
+      draft.status = DEVICE_STATUS.HEALTHY;
+    });
+
+    const overlappingDiscovered = produce(baseDiscoveredNode, (draft) => {
+      draft.name = existingNode.name;
+      draft.ip = existingNode.ip;
+      draft.port = 4050;
+    });
+
+    worker.use(
+      http.post('*/api/control-plane/rpc/devices/list', async () => {
+        await new Promise<void>((resolve) => {
+          resolveDevicesList = resolve;
+        });
+        return orpcJsonResponse([existingNode]);
+      }),
+      http.post('*/api/control-plane/rpc/devices/discoveredNodes', () =>
+        orpcJsonResponse([[overlappingDiscovered.ip, overlappingDiscovered]]),
+      ),
+      http.post('*/api/app/rpc/apps/list', () => orpcJsonResponse([])),
+    );
+
+    await renderWithProviders(<Devices />);
+
+    await expect.poll(() => typeof resolveDevicesList).toBe('function');
+    await expect
+      .element(page.getByLabelText('Loading devices'))
+      .toBeVisible();
+    expect(
+      page.getByRole('button', { name: 'Adopt Device' }).elements(),
+    ).toHaveLength(0);
+
+    resolveDevicesList?.();
+
+    await expect.element(page.getByText('existing-node')).toBeVisible();
+    expect(
+      page.getByRole('button', { name: 'Adopt Device' }).elements(),
+    ).toHaveLength(0);
+  });
+
+  test('shows retryable error without Adopt Device when devices list fails', async ({
+    worker,
+  }) => {
+    await page.viewport(412, 891);
+    const overlappingDiscovered = produce(baseDiscoveredNode, (draft) => {
+      draft.name = 'existing-node';
+      draft.ip = '192.168.1.50';
+      draft.port = 4050;
+    });
+
+    worker.use(
+      http.post(
+        '*/api/control-plane/rpc/devices/list',
+        () => new Response(null, { status: 500 }),
+      ),
+      http.post('*/api/control-plane/rpc/devices/discoveredNodes', () =>
+        orpcJsonResponse([[overlappingDiscovered.ip, overlappingDiscovered]]),
+      ),
+      http.post('*/api/app/rpc/apps/list', () => orpcJsonResponse([])),
+    );
+
+    await renderWithProviders(<Devices />);
+
+    await expect
+      .element(page.getByText("Couldn't load devices"))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole('button', { name: 'Retry' }))
+      .toBeVisible();
+    expect(
+      page.getByRole('button', { name: 'Adopt Device' }).elements(),
+    ).toHaveLength(0);
+  });
 });

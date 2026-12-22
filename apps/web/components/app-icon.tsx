@@ -13,9 +13,11 @@ import type {
 export function AppIcon({
   app,
   showStatus = true,
+  showTooltip = true,
 }: {
   app: PublishedAppBundle;
   showStatus?: boolean;
+  showTooltip?: boolean;
 }) {
   const [imageError, setImageError] = useState(false);
 
@@ -24,24 +26,30 @@ export function AppIcon({
   const appName = app.app.metadata.name;
   const iconUrl = `https://cdn.simpleicons.org/${appName}`;
 
+  const icon = (
+    <div className="relative">
+      <div className="overflow-hidden rounded-sm">
+        <img
+          src={imageError ? fallbackSrc : iconUrl}
+          alt={appName}
+          onError={() => setImageError(true)}
+        />
+      </div>
+      {showStatus && 'status' in app ? (
+        <div className="absolute -right-1 -bottom-1 scale-80 rounded-full border-2 border-white">
+          <Status {...appStatusProps(app.status.phase)} />
+        </div>
+      ) : null}
+    </div>
+  );
+
+  if (!showTooltip) {
+    return icon;
+  }
+
   return (
     <Tooltip>
-      <TooltipTrigger asChild>
-        <div className="relative">
-          <div className="overflow-hidden rounded-sm">
-            <img
-              src={imageError ? fallbackSrc : iconUrl}
-              alt={appName}
-              onError={() => setImageError(true)}
-            />
-          </div>
-          {showStatus && 'status' in app ? (
-            <div className="absolute -right-1 -bottom-1 scale-80 rounded-full border-2 border-white">
-              <Status {...appStatusProps(app.status.phase)} />
-            </div>
-          ) : null}
-        </div>
-      </TooltipTrigger>
+      <TooltipTrigger asChild>{icon}</TooltipTrigger>
       <TooltipContent>{appName}</TooltipContent>
     </Tooltip>
   );
