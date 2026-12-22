@@ -1042,6 +1042,244 @@ describe('Devices Page', () => {
     await expect.poll(() => document.activeElement).toBe(actionsButtonEl);
   });
 
+  test('blocks Factory Reset when only discovery changes to another device at the same IP', async ({
+    worker,
+  }) => {
+    await page.viewport(412, 891);
+    const user = userEvent.setup();
+    const sharedIp = '192.168.1.31';
+    let discoveredName = 'alpha-worker';
+    let resetCalled = false;
+
+    worker.use(
+      http.post('*/api/control-plane/rpc/devices/list', () =>
+        orpcJsonResponse([
+          produce(baseClusterNode, (draft) => {
+            draft.name = 'alpha-worker';
+            draft.ip = sharedIp;
+            draft.isMaster = false;
+            draft.status = DEVICE_STATUS.HEALTHY;
+          }),
+        ]),
+      ),
+      http.post('*/api/control-plane/rpc/devices/discoveredNodes', () =>
+        orpcJsonResponse([
+          [
+            sharedIp,
+            produce(baseDiscoveredNode, (draft) => {
+              draft.name = discoveredName;
+              draft.ip = sharedIp;
+              draft.port = 4010;
+            }),
+          ],
+        ]),
+      ),
+      http.post('*/api/app/rpc/apps/list', () => orpcJsonResponse([])),
+      http.post('*/api/control-plane/rpc/devices/reset', () => {
+        resetCalled = true;
+        return orpcJsonResponse(null);
+      }),
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    await render(
+      <QueryClientProvider client={queryClient}>
+        <Devices
+          devicesPollIntervalMs={60000}
+          discoveredNodesPollIntervalMs={60000}
+          appsPollIntervalMs={60000}
+        />
+      </QueryClientProvider>,
+    );
+
+    await user.click(
+      page.getByRole('button', { name: 'Actions for alpha-worker' }),
+    );
+    await user.click(page.getByRole('menuitem', { name: 'Factory Reset' }));
+
+    const confirmButton = page.getByRole('button', { name: 'Reset Device' });
+    await expect.element(confirmButton).toBeEnabled();
+
+    discoveredName = 'beta-worker';
+    await queryClient.refetchQueries();
+
+    await expect.element(confirmButton).toBeDisabled();
+    await expect
+      .element(
+        page.getByText(
+          'Another device is currently advertised at this IP address via local discovery.',
+        ),
+      )
+      .toBeVisible();
+    expect(resetCalled).toBe(false);
+  });
+
+  test('immediately disables reset and hides cached adoptable discoveries on first failed retry attempt', async ({
+    worker,
+  }) => {
+    await page.viewport(412, 891);
+    const user = userEvent.setup();
+    let failDevices = false;
+    let failDiscovery = false;
+
+    const workerNode = produce(baseClusterNode, (draft) => {
+      draft.name = 'worker-node';
+      draft.ip = '192.168.1.31';
+      draft.isMaster = false;
+      draft.status = DEVICE_STATUS.HEALTHY;
+    });
+
+    const discoveredWorker = produce(baseDiscoveredNode, (draft) => {
+      draft.name = workerNode.name;
+      draft.ip = workerNode.ip;
+      draft.port = 4010;
+    });
+
+    const newDiscovered = produce(baseDiscoveredNode, (draft) => {
+      draft.name = 'mini-node-3';
+      draft.ip = '192.168.1.45';
+      draft.port = 4045;
+    });
+
+    worker.use(
+      http.post('*/api/control-plane/rpc/devices/list', () => {
+        if (failDevices) {
+          return new Response(null, { status: 500 });
+        }
+        return orpcJsonResponse([workerNode]);
+      }),
+      http.post('*/api/control-plane/rpc/devices/discoveredNodes', () => {
+        if (failDiscovery) {
+          return new Response(null, { status: 500 });
+        }
+        return orpcJsonResponse([
+          [discoveredWorker.ip, discoveredWorker],
+          [newDiscovered.ip, newDiscovered],
+        ]);
+      }),
+      http.post('*/api/app/rpc/apps/list', () => orpcJsonResponse([])),
+    );
+
+    // Production-like retries with a long retry delay to prove we do not wait
+    // for all retries to exhaust before blocking reset and adoption.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: 3, retryDelay: 5000 } },
+    });
+
+    await render(
+      <QueryClientProvider client={queryClient}>
+        <Devices
+          devicesPollIntervalMs={60000}
+          discoveredNodesPollIntervalMs={60000}
+          appsPollIntervalMs={60000}
+        />
+      </QueryClientProvider>,
+    );
+
+    await expect
+      .element(page.getByRole('button', { name: 'Adopt Device' }))
+      .toBeVisible();
+
+    await user.click(
+      page.getByRole('button', { name: 'Actions for worker-node' }),
+    );
+    await user.click(page.getByRole('menuitem', { name: 'Factory Reset' }));
+
+    const confirmButton = page.getByRole('button', { name: 'Reset Device' });
+    await expect.element(confirmButton).toBeEnabled();
+
+    failDevices = true;
+    void queryClient.refetchQueries();
+    await expect.element(confirmButton, { timeout: 1500 }).toBeDisabled();
+    await expect
+      .element(
+        page.getByText(
+          'Factory reset is unavailable while device status refresh is failing.',
+        ),
+        { timeout: 1500 },
+      )
+      .toBeVisible();
+
+    await queryClient.cancelQueries();
+    failDevices = false;
+    await queryClient.refetchQueries();
+    await expect.element(confirmButton).toBeEnabled();
+
+    failDiscovery = true;
+    void queryClient.refetchQueries();
+
+    // Must flip disabled immediately after attempt 1 fails, well before 5s retry.
+    await expect.element(confirmButton, { timeout: 1500 }).toBeDisabled();
+    await expect
+      .element(
+        page.getByText(
+          'Factory reset is unavailable while local discovery is failing.',
+        ),
+        { timeout: 1500 },
+      )
+      .toBeVisible();
+
+    await user.click(page.getByRole('button', { name: 'Cancel' }));
+    await expect.element(page.getByRole('alertdialog')).not.toBeInTheDocument();
+    expect(
+      page.getByRole('button', { name: 'Adopt Device' }).elements(),
+    ).toHaveLength(0);
+
+    await queryClient.cancelQueries();
+  });
+
+  test('closes Device Details if another device takes over the same IP during polling', async ({
+    worker,
+  }) => {
+    await page.viewport(412, 891);
+    const user = userEvent.setup();
+    const sharedIp = '192.168.1.31';
+    let activeNodeName = 'alpha-worker';
+
+    worker.use(
+      http.post('*/api/control-plane/rpc/devices/list', () =>
+        orpcJsonResponse([
+          produce(baseClusterNode, (draft) => {
+            draft.name = activeNodeName;
+            draft.ip = sharedIp;
+            draft.isMaster = false;
+            draft.status = DEVICE_STATUS.HEALTHY;
+          }),
+        ]),
+      ),
+      http.post('*/api/control-plane/rpc/devices/discoveredNodes', () =>
+        orpcJsonResponse([]),
+      ),
+      http.post('*/api/app/rpc/apps/list', () => orpcJsonResponse([])),
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    await render(
+      <QueryClientProvider client={queryClient}>
+        <Devices
+          devicesPollIntervalMs={60000}
+          discoveredNodesPollIntervalMs={60000}
+          appsPollIntervalMs={60000}
+        />
+      </QueryClientProvider>,
+    );
+
+    await user.click(page.getByRole('button', { name: /^alpha-worker/ }));
+    await expect.element(page.getByText('Device details')).toBeVisible();
+
+    activeNodeName = 'beta-worker';
+    await queryClient.refetchQueries();
+
+    await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+    await expect.element(page.getByText('beta-worker')).toBeVisible();
+  });
+
   test('does not classify discovered nodes as adoptable while devices list is delayed or failed', async ({
     worker,
   }) => {

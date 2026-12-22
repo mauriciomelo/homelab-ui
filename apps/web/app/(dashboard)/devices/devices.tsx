@@ -18,7 +18,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 import { DEVICE_STATUS, type DeviceStatus } from '@/app/constants';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Status } from '@/components/ui/status';
 import { StatusBadge } from '@/components/status-badge';
 import { Button } from '@/components/ui/button';
@@ -97,7 +97,9 @@ export {
   DISCOVERED_NODES_POLL_INTERVAL_MS,
 };
 
-type Device = DiscoveredNode | (ClusterNode & { port?: number });
+type Device =
+  | DiscoveredNode
+  | (ClusterNode & { port?: number; discoveredNameMismatch?: boolean });
 type DeviceWithStatus = Device & { status: DeviceStatus };
 
 type DevicesProps = {
@@ -108,7 +110,7 @@ type DevicesProps = {
 
 type AppsQueryState = 'loading' | 'error' | 'stale' | 'ready';
 
-type ResetTarget = {
+type DeviceTarget = {
   name: string;
   ip: string;
 };
@@ -228,6 +230,14 @@ function getDeviceResetEligibility(
     };
   }
 
+  if ('discoveredNameMismatch' in device && device.discoveredNameMismatch) {
+    return {
+      allowed: false,
+      reason:
+        'Another device is currently advertised at this IP address via local discovery.',
+    };
+  }
+
   if (typeof device.port !== 'number') {
     return {
       allowed: false,
@@ -240,7 +250,7 @@ function getDeviceResetEligibility(
 }
 
 function getResetConfirmationEligibility(
-  target: ResetTarget | null,
+  target: DeviceTarget | null,
   liveDeviceAtIp: DeviceWithStatus | undefined,
   verification: ResetVerificationState,
 ): ResetEligibility {
@@ -1229,25 +1239,38 @@ export function Devices({
 
   const currentDevices = useMemo(
     () =>
-      devices.data?.map((device) => ({
-        ...device,
-        port: discoveredNodes.data?.get(device.ip)?.port,
-      })) || [],
+      devices.data?.map((device) => {
+        const discovered = discoveredNodes.data?.get(device.ip);
+        const discoveredMatchesDevice =
+          discovered !== undefined && discovered.name === device.name;
+        return {
+          ...device,
+          port: discoveredMatchesDevice ? discovered.port : undefined,
+          discoveredNameMismatch:
+            discovered !== undefined && !discoveredMatchesDevice,
+        };
+      }) || [],
     [devices.data, discoveredNodes.data],
   );
 
-  // Gate discovered-as-new classification on a successful adopted-device query so
-  // existing cluster nodes are never misclassified for re-adoption on cold load or error.
+  const canAdoptDiscoveredNodes =
+    devices.isSuccess &&
+    devices.failureCount === 0 &&
+    discoveredNodes.isSuccess &&
+    discoveredNodes.failureCount === 0;
+
+  // Gate discovered-as-new classification on verified adopted-device and discovery
+  // queries so existing nodes or stale discoveries are never offered for adoption.
   const newDevices = useMemo(
     () =>
-      devices.isSuccess
-        ? Array.from(discoveredNodes.data?.values() ?? [])
+      canAdoptDiscoveredNodes
+        ? Array.from(discoveredNodes.data.values())
             .filter((node) => {
               return currentDevices.every((device) => device.ip !== node.ip);
             })
             .map((node) => ({ ...node, status: DEVICE_STATUS.NEW }))
         : [],
-    [devices.isSuccess, discoveredNodes.data, currentDevices],
+    [canAdoptDiscoveredNodes, discoveredNodes.data, currentDevices],
   );
 
   const nodes = [...currentDevices, ...newDevices].sort((a, b) => {
@@ -1263,7 +1286,7 @@ export function Devices({
   );
 
   const handleAdoptDevice = async (device: DeviceWithStatus) => {
-    if (!devices.isSuccess) {
+    if (!canAdoptDiscoveredNodes) {
       return;
     }
     assert(typeof device.port === 'number', 'Port is required');
@@ -1276,23 +1299,40 @@ export function Devices({
     await invalidateQueries();
   };
 
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [resetTarget, setResetTarget] = useState<ResetTarget | null>(null);
+  const [selectedTarget, setSelectedTarget] = useState<DeviceTarget | null>(
+    null,
+  );
+  const [resetTarget, setResetTarget] = useState<DeviceTarget | null>(null);
   const activeModalRef = useRef<'nodeDetails' | 'resetNode' | null>(null);
 
-  const selected = nodes.find((node) => node.ip === selectedId);
+  const selected = selectedTarget
+    ? nodes.find(
+        (node) =>
+          node.ip === selectedTarget.ip && node.name === selectedTarget.name,
+      )
+    : undefined;
   const liveResetDevice = resetTarget
     ? (nodes.find(
         (node) => node.ip === resetTarget.ip && node.name === resetTarget.name,
       ) ?? nodes.find((node) => node.ip === resetTarget.ip))
     : undefined;
 
+  useEffect(() => {
+    if (activeModal === 'nodeDetails' && !selected) {
+      activeModalRef.current = null;
+      setActiveModal(null);
+      setSelectedTarget(null);
+    }
+  }, [activeModal, selected]);
+
   const resetVerification: ResetVerificationState = {
     isResetting,
-    devicesReady: devices.isSuccess,
-    devicesError: devices.isError,
-    discoveredReady: discoveredNodes.isSuccess,
-    discoveredError: discoveredNodes.isError,
+    devicesReady: devices.isSuccess && devices.failureCount === 0,
+    devicesError: devices.isError || devices.failureCount > 0,
+    discoveredReady:
+      discoveredNodes.isSuccess && discoveredNodes.failureCount === 0,
+    discoveredError:
+      discoveredNodes.isError || discoveredNodes.failureCount > 0,
   };
 
   let appsState: AppsQueryState = 'ready';
@@ -1318,7 +1358,7 @@ export function Devices({
   ) => {
     lastTriggerRef.current = trigger ?? null;
     activeModalRef.current = 'nodeDetails';
-    setSelectedId(node.ip);
+    setSelectedTarget({ name: node.name, ip: node.ip });
     setResetTarget(null);
     setActiveModal('nodeDetails');
   };
@@ -1333,7 +1373,7 @@ export function Devices({
       lastTriggerRef.current = trigger;
     }
     activeModalRef.current = 'resetNode';
-    setSelectedId(node.ip);
+    setSelectedTarget({ name: node.name, ip: node.ip });
     setResetTarget({ name: node.name, ip: node.ip });
     setActiveModal('resetNode');
   };
@@ -1341,7 +1381,7 @@ export function Devices({
   const handleCloseModal = () => {
     activeModalRef.current = null;
     setActiveModal(null);
-    setSelectedId(null);
+    setSelectedTarget(null);
     setResetTarget(null);
   };
 
@@ -1456,7 +1496,7 @@ function ResetDeviceDialog({
   close,
   open,
 }: {
-  target: ResetTarget | null;
+  target: DeviceTarget | null;
   device?: DeviceWithStatus;
   resetVerification: ResetVerificationState;
   onCloseAutoFocus: (event: Event) => void;
