@@ -108,6 +108,19 @@ type DevicesProps = {
 
 type AppsQueryState = 'loading' | 'error' | 'stale' | 'ready';
 
+type ResetTarget = {
+  name: string;
+  ip: string;
+};
+
+type ResetVerificationState = {
+  isResetting: boolean;
+  devicesReady: boolean;
+  devicesError: boolean;
+  discoveredReady: boolean;
+  discoveredError: boolean;
+};
+
 type ResetEligibility =
   | { allowed: true }
   | { allowed: false; reason: string };
@@ -161,12 +174,43 @@ function getDevicesRefreshWarning({
 
 function getDeviceResetEligibility(
   device: DeviceWithStatus,
-  isResetting: boolean,
+  verification: ResetVerificationState,
 ): ResetEligibility {
-  if (isResetting) {
+  if (verification.isResetting) {
     return {
       allowed: false,
       reason: 'A factory reset is already in progress.',
+    };
+  }
+
+  if (verification.devicesError) {
+    return {
+      allowed: false,
+      reason:
+        'Factory reset is unavailable while device status refresh is failing.',
+    };
+  }
+
+  if (verification.discoveredError) {
+    return {
+      allowed: false,
+      reason:
+        'Factory reset is unavailable while local discovery is failing.',
+    };
+  }
+
+  if (!verification.devicesReady) {
+    return {
+      allowed: false,
+      reason: 'Factory reset is unavailable until device status is verified.',
+    };
+  }
+
+  if (!verification.discoveredReady) {
+    return {
+      allowed: false,
+      reason:
+        'Factory reset is unavailable until local discovery is verified.',
     };
   }
 
@@ -193,6 +237,53 @@ function getDeviceResetEligibility(
   }
 
   return { allowed: true };
+}
+
+function getResetConfirmationEligibility(
+  target: ResetTarget | null,
+  liveDeviceAtIp: DeviceWithStatus | undefined,
+  verification: ResetVerificationState,
+): ResetEligibility {
+  if (!target) {
+    return { allowed: false, reason: 'This device is no longer available.' };
+  }
+
+  if (verification.isResetting) {
+    return {
+      allowed: false,
+      reason: 'A factory reset is already in progress.',
+    };
+  }
+
+  if (verification.devicesError) {
+    return {
+      allowed: false,
+      reason:
+        'Factory reset is unavailable while device status refresh is failing.',
+    };
+  }
+
+  if (verification.discoveredError) {
+    return {
+      allowed: false,
+      reason:
+        'Factory reset is unavailable while local discovery is failing.',
+    };
+  }
+
+  if (!liveDeviceAtIp) {
+    return { allowed: false, reason: 'This device is no longer available.' };
+  }
+
+  if (liveDeviceAtIp.name !== target.name || liveDeviceAtIp.ip !== target.ip) {
+    return {
+      allowed: false,
+      reason:
+        'A different device is now using this IP address. Close this dialog and confirm again.',
+    };
+  }
+
+  return getDeviceResetEligibility(liveDeviceAtIp, verification);
 }
 
 function nodeApps(apps: PublishedAppBundle[], nodeName: string) {
@@ -401,7 +492,7 @@ function MobileDevicesListBody({
   appsState,
   isPending,
   isError,
-  isResetting,
+  resetVerification,
   isAdopting,
   onRetry,
   onOpenDetails,
@@ -414,7 +505,7 @@ function MobileDevicesListBody({
   appsState: AppsQueryState;
   isPending: boolean;
   isError: boolean;
-  isResetting: boolean;
+  resetVerification: ResetVerificationState;
   isAdopting: boolean;
   onRetry: () => void;
   onOpenDetails: (device: DeviceWithStatus, trigger: HTMLElement | null) => void;
@@ -484,7 +575,10 @@ function MobileDevicesListBody({
       {nodes.map((device) => {
         const deviceIsNew = device.status === DEVICE_STATUS.NEW;
         const deviceIsMaster = 'isMaster' in device && Boolean(device.isMaster);
-        const resetEligibility = getDeviceResetEligibility(device, isResetting);
+        const resetEligibility = getDeviceResetEligibility(
+          device,
+          resetVerification,
+        );
         const displayStatus = getDeviceDisplayStatus(device.status);
         const deviceApps = nodeApps(apps, device.name);
         const memoryText = kibiBytesToGigabytes(device.capacity?.memory);
@@ -638,7 +732,7 @@ function MobileDevicesList({
   isPending,
   isError,
   warningMessage,
-  isResetting,
+  resetVerification,
   isAdopting,
   onRetry,
   onOpenDetails,
@@ -654,7 +748,7 @@ function MobileDevicesList({
   isPending: boolean;
   isError: boolean;
   warningMessage: string | null;
-  isResetting: boolean;
+  resetVerification: ResetVerificationState;
   isAdopting: boolean;
   onRetry: () => void;
   onOpenDetails: (device: DeviceWithStatus, trigger: HTMLElement | null) => void;
@@ -702,7 +796,7 @@ function MobileDevicesList({
         appsState={appsState}
         isPending={isPending}
         isError={isError}
-        isResetting={isResetting}
+        resetVerification={resetVerification}
         isAdopting={isAdopting}
         onRetry={onRetry}
         onOpenDetails={onOpenDetails}
@@ -717,7 +811,7 @@ function MobileDevicesList({
 function DesktopDevicesTable({
   nodes,
   apps,
-  isResetting,
+  resetVerification,
   isAdopting,
   onOpenDetails,
   onOpenReset,
@@ -726,7 +820,7 @@ function DesktopDevicesTable({
 }: {
   nodes: DeviceWithStatus[];
   apps: PublishedAppBundle[];
-  isResetting: boolean;
+  resetVerification: ResetVerificationState;
   isAdopting: boolean;
   onOpenDetails: (device: DeviceWithStatus, trigger?: HTMLElement | null) => void;
   onOpenReset: (device: DeviceWithStatus, trigger?: HTMLElement | null) => void;
@@ -759,7 +853,7 @@ function DesktopDevicesTable({
         {nodes.map((device) => {
           const resetEligibility = getDeviceResetEligibility(
             device,
-            isResetting,
+            resetVerification,
           );
           return (
             <TableRow
@@ -795,7 +889,7 @@ function DesktopDevicesTable({
                     <ContextMenuItem
                       className="text-red-500"
                       disabled={!resetEligibility.allowed}
-                      onClick={() => onOpenReset(device)}
+                      onClick={() => onOpenReset(device, null)}
                     >
                       <RotateCcw className="text-red-500" />
                       Factory Reset
@@ -901,7 +995,7 @@ function DeviceDetailsSheet({
   isMobile,
   isAdopting,
   isDraining,
-  isResetting,
+  resetVerification,
   onClose,
   onCloseAutoFocus,
   onAdopt,
@@ -915,7 +1009,7 @@ function DeviceDetailsSheet({
   isMobile: boolean;
   isAdopting: boolean;
   isDraining: boolean;
-  isResetting: boolean;
+  resetVerification: ResetVerificationState;
   onClose: () => void;
   onCloseAutoFocus: (event: Event) => void;
   onAdopt: (device: DeviceWithStatus) => void;
@@ -924,7 +1018,7 @@ function DeviceDetailsSheet({
 }) {
   const isNew = device?.status === DEVICE_STATUS.NEW;
   const resetEligibility = device
-    ? getDeviceResetEligibility(device, isResetting)
+    ? getDeviceResetEligibility(device, resetVerification)
     : null;
   const runningApps = device ? nodeApps(apps, device.name) : [];
 
@@ -1183,8 +1277,23 @@ export function Devices({
   };
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [resetTarget, setResetTarget] = useState<ResetTarget | null>(null);
+  const activeModalRef = useRef<'nodeDetails' | 'resetNode' | null>(null);
 
   const selected = nodes.find((node) => node.ip === selectedId);
+  const liveResetDevice = resetTarget
+    ? (nodes.find(
+        (node) => node.ip === resetTarget.ip && node.name === resetTarget.name,
+      ) ?? nodes.find((node) => node.ip === resetTarget.ip))
+    : undefined;
+
+  const resetVerification: ResetVerificationState = {
+    isResetting,
+    devicesReady: devices.isSuccess,
+    devicesError: devices.isError,
+    discoveredReady: discoveredNodes.isSuccess,
+    discoveredError: discoveredNodes.isError,
+  };
 
   let appsState: AppsQueryState = 'ready';
   if (apps.isPending) {
@@ -1208,24 +1317,43 @@ export function Devices({
     trigger?: HTMLElement | null,
   ) => {
     lastTriggerRef.current = trigger ?? null;
+    activeModalRef.current = 'nodeDetails';
     setSelectedId(node.ip);
+    setResetTarget(null);
     setActiveModal('nodeDetails');
   };
   const handleOpenResetNode = (
     node: DeviceWithStatus,
     trigger?: HTMLElement | null,
   ) => {
-    if (!getDeviceResetEligibility(node, isResetting).allowed) {
+    if (!getDeviceResetEligibility(node, resetVerification).allowed) {
       return;
     }
-    lastTriggerRef.current = trigger ?? null;
+    if (trigger !== undefined) {
+      lastTriggerRef.current = trigger;
+    }
+    activeModalRef.current = 'resetNode';
     setSelectedId(node.ip);
+    setResetTarget({ name: node.name, ip: node.ip });
     setActiveModal('resetNode');
   };
 
   const handleCloseModal = () => {
+    activeModalRef.current = null;
     setActiveModal(null);
     setSelectedId(null);
+    setResetTarget(null);
+  };
+
+  const restoreTriggerFocus = (event: Event) => {
+    if (activeModalRef.current !== null) {
+      return;
+    }
+    const trigger = lastTriggerRef.current;
+    if (trigger && trigger.isConnected) {
+      event.preventDefault();
+      trigger.focus({ preventScroll: true });
+    }
   };
 
   return (
@@ -1241,7 +1369,7 @@ export function Devices({
             isPending={devices.isPending}
             isError={devices.isError}
             warningMessage={warningMessage}
-            isResetting={isResetting}
+            resetVerification={resetVerification}
             isAdopting={adoptDeviceMutation.isPending}
             onRetry={() => {
               void invalidateQueries();
@@ -1277,7 +1405,7 @@ export function Devices({
             <DesktopDevicesTable
               nodes={nodes}
               apps={apps.data ?? []}
-              isResetting={isResetting}
+              resetVerification={resetVerification}
               isAdopting={adoptDeviceMutation.isPending}
               onOpenDetails={handleOpenNodeDetails}
               onOpenReset={handleOpenResetNode}
@@ -1291,8 +1419,10 @@ export function Devices({
 
         <ResetDeviceDialog
           open={activeModal === 'resetNode'}
-          device={selected}
-          isResetting={isResetting}
+          target={resetTarget}
+          device={liveResetDevice}
+          resetVerification={resetVerification}
+          onCloseAutoFocus={restoreTriggerFocus}
           close={handleCloseModal}
         />
 
@@ -1304,15 +1434,9 @@ export function Devices({
           isMobile={isMobile}
           isAdopting={adoptDeviceMutation.isPending}
           isDraining={drainCurrentNodeAppsMutation.isPending}
-          isResetting={isResetting}
+          resetVerification={resetVerification}
           onClose={handleCloseModal}
-          onCloseAutoFocus={(event) => {
-            const trigger = lastTriggerRef.current;
-            if (trigger && trigger.isConnected) {
-              event.preventDefault();
-              trigger.focus({ preventScroll: true });
-            }
-          }}
+          onCloseAutoFocus={restoreTriggerFocus}
           onAdopt={(device) => {
             void handleAdoptDevice(device);
           }}
@@ -1325,13 +1449,17 @@ export function Devices({
 }
 
 function ResetDeviceDialog({
+  target,
   device,
-  isResetting,
+  resetVerification,
+  onCloseAutoFocus,
   close,
   open,
 }: {
+  target: ResetTarget | null;
   device?: DeviceWithStatus;
-  isResetting: boolean;
+  resetVerification: ResetVerificationState;
+  onCloseAutoFocus: (event: Event) => void;
   open: boolean;
   close?: () => void;
 }) {
@@ -1355,33 +1483,37 @@ function ResetDeviceDialog({
     controlPlaneOrpc.devices.reset.mutationOptions(),
   );
 
-  const resetEligibility: ResetEligibility = device
-    ? getDeviceResetEligibility(device, isResetting)
-    : { allowed: false, reason: 'This device is no longer available.' };
+  const resetEligibility = getResetConfirmationEligibility(
+    target,
+    device,
+    resetVerification,
+  );
 
   const canConfirmReset =
     resetEligibility.allowed && !resetDeviceMutation.isPending;
 
   const handleDelete = async (event: React.MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
-    if (!device) {
+    if (!target || !device) {
       return;
     }
-    const currentEligibility = getDeviceResetEligibility(
-      device,
-      isResetting || resetDeviceMutation.isPending,
-    );
+    const currentEligibility = getResetConfirmationEligibility(target, device, {
+      ...resetVerification,
+      isResetting: resetVerification.isResetting || resetDeviceMutation.isPending,
+    });
     if (!currentEligibility.allowed || typeof device.port !== 'number') {
       return;
     }
     await resetDeviceMutation.mutateAsync({
-      name: device.name,
-      ip: device.ip,
+      name: target.name,
+      ip: target.ip,
       port: device.port,
     });
     await invalidateQueries();
     close?.();
   };
+
+  const displayName = target?.name ?? device?.name;
 
   return (
     <AlertDialog
@@ -1392,11 +1524,11 @@ function ResetDeviceDialog({
         }
       }}
     >
-      <AlertDialogContent>
+      <AlertDialogContent onCloseAutoFocus={onCloseAutoFocus}>
         <AlertDialogHeader>
-          <AlertDialogTitle>Reset {device?.name}</AlertDialogTitle>
+          <AlertDialogTitle>Reset {displayName}</AlertDialogTitle>
           <AlertDialogDescription>
-            Are you sure you want to reset <strong>{device?.name}</strong>? This
+            Are you sure you want to reset <strong>{displayName}</strong>? This
             action cannot be undone. All data and configurations will be
             permanently deleted, and the device will be restored to factory
             settings.

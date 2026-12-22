@@ -169,13 +169,15 @@ function DevicesSummaryTile({
     );
   } else {
     let discoveryNote: React.ReactNode = null;
-    if (discovered > 0) {
+    if (discoveryError) {
+      discoveryNote = (
+        <span className="font-medium text-red-600">
+          {discovered > 0 ? `+${discovered} new (stale)` : 'Discovery error'}
+        </span>
+      );
+    } else if (discovered > 0) {
       discoveryNote = (
         <span className="font-medium text-blue-600">+{discovered} new</span>
-      );
-    } else if (discoveryError) {
-      discoveryNote = (
-        <span className="font-medium text-red-600">Discovery error</span>
       );
     }
 

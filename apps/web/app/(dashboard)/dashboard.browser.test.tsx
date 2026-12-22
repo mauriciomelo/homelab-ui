@@ -133,5 +133,17 @@ describe('Dashboard Page', () => {
         ),
       )
       .not.toBeInTheDocument();
+
+    discoveryFailing = true;
+    await queryClient.refetchQueries();
+
+    await expect.element(page.getByText('+1 new (stale)')).toBeVisible();
+    await expect
+      .element(
+        page.getByText(
+          'Local device discovery failed. Newly available devices may not appear.',
+        ),
+      )
+      .toBeVisible();
   });
 });

@@ -1,7 +1,9 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect } from 'vitest';
 import { http } from 'msw';
 import { produce } from 'immer';
 import { page } from 'vitest/browser';
+import { render } from 'vitest-browser-react';
 import { Devices } from './devices';
 import { DEVICE_STATUS } from '@/app/constants';
 import {
@@ -855,6 +857,189 @@ describe('Devices Page', () => {
     await user.click(page.getByRole('button', { name: 'Close', exact: true }));
     await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
     await expect.poll(() => document.activeElement).toBe(betaActionsEl);
+  });
+
+  test('blocks Factory Reset confirmation if another device takes over the same IP while dialog is open', async ({
+    worker,
+  }) => {
+    await page.viewport(412, 891);
+    const user = userEvent.setup();
+    let activeNodeName = 'alpha-worker';
+    let resetCalled = false;
+
+    const sharedIp = '192.168.1.31';
+
+    worker.use(
+      http.post('*/api/control-plane/rpc/devices/list', () =>
+        orpcJsonResponse([
+          produce(baseClusterNode, (draft) => {
+            draft.name = activeNodeName;
+            draft.ip = sharedIp;
+            draft.isMaster = false;
+            draft.status = DEVICE_STATUS.HEALTHY;
+          }),
+        ]),
+      ),
+      http.post('*/api/control-plane/rpc/devices/discoveredNodes', () =>
+        orpcJsonResponse([
+          [
+            sharedIp,
+            produce(baseDiscoveredNode, (draft) => {
+              draft.name = activeNodeName;
+              draft.ip = sharedIp;
+              draft.port = 4010;
+            }),
+          ],
+        ]),
+      ),
+      http.post('*/api/app/rpc/apps/list', () => orpcJsonResponse([])),
+      http.post('*/api/control-plane/rpc/devices/reset', () => {
+        resetCalled = true;
+        return orpcJsonResponse(null);
+      }),
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    await render(
+      <QueryClientProvider client={queryClient}>
+        <Devices
+          devicesPollIntervalMs={60000}
+          discoveredNodesPollIntervalMs={60000}
+          appsPollIntervalMs={60000}
+        />
+      </QueryClientProvider>,
+    );
+
+    await user.click(
+      page.getByRole('button', { name: 'Actions for alpha-worker' }),
+    );
+    await user.click(page.getByRole('menuitem', { name: 'Factory Reset' }));
+
+    await expect
+      .element(page.getByRole('heading', { name: 'Reset alpha-worker' }))
+      .toBeVisible();
+    const confirmButton = page.getByRole('button', { name: 'Reset Device' });
+    await expect.element(confirmButton).toBeEnabled();
+
+    activeNodeName = 'beta-worker';
+    await queryClient.refetchQueries();
+
+    await expect.element(confirmButton).toBeDisabled();
+    await expect
+      .element(page.getByRole('heading', { name: 'Reset alpha-worker' }))
+      .toBeVisible();
+    await expect
+      .element(
+        page.getByText(
+          'A different device is now using this IP address. Close this dialog and confirm again.',
+        ),
+      )
+      .toBeVisible();
+    expect(resetCalled).toBe(false);
+  });
+
+  test('disables Factory Reset confirmation when device-list or discovery refresh fails with cached data', async ({
+    worker,
+  }) => {
+    await page.viewport(412, 891);
+    const user = userEvent.setup();
+    let failDevices = false;
+    let failDiscovery = false;
+    let resetCalled = false;
+
+    const workerNode = produce(baseClusterNode, (draft) => {
+      draft.name = 'worker-node';
+      draft.ip = '192.168.1.31';
+      draft.isMaster = false;
+      draft.status = DEVICE_STATUS.HEALTHY;
+    });
+
+    const discoveredPortNode = produce(baseDiscoveredNode, (draft) => {
+      draft.name = workerNode.name;
+      draft.ip = workerNode.ip;
+      draft.port = 4010;
+    });
+
+    worker.use(
+      http.post('*/api/control-plane/rpc/devices/list', () => {
+        if (failDevices) {
+          return new Response(null, { status: 500 });
+        }
+        return orpcJsonResponse([workerNode]);
+      }),
+      http.post('*/api/control-plane/rpc/devices/discoveredNodes', () => {
+        if (failDiscovery) {
+          return new Response(null, { status: 500 });
+        }
+        return orpcJsonResponse([[discoveredPortNode.ip, discoveredPortNode]]);
+      }),
+      http.post('*/api/app/rpc/apps/list', () => orpcJsonResponse([])),
+      http.post('*/api/control-plane/rpc/devices/reset', () => {
+        resetCalled = true;
+        return orpcJsonResponse(null);
+      }),
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    await render(
+      <QueryClientProvider client={queryClient}>
+        <Devices
+          devicesPollIntervalMs={60000}
+          discoveredNodesPollIntervalMs={60000}
+          appsPollIntervalMs={60000}
+        />
+      </QueryClientProvider>,
+    );
+
+    const actionsButton = page.getByRole('button', {
+      name: 'Actions for worker-node',
+    });
+    await expect.element(actionsButton).toBeVisible();
+    const actionsButtonEl = actionsButton.element();
+
+    await user.click(actionsButton);
+    await user.click(page.getByRole('menuitem', { name: 'Factory Reset' }));
+
+    const confirmButton = page.getByRole('button', { name: 'Reset Device' });
+    await expect.element(confirmButton).toBeEnabled();
+
+    failDevices = true;
+    await queryClient.refetchQueries();
+    await expect.element(confirmButton).toBeDisabled();
+    await expect
+      .element(
+        page.getByText(
+          'Factory reset is unavailable while device status refresh is failing.',
+        ),
+      )
+      .toBeVisible();
+
+    failDevices = false;
+    failDiscovery = true;
+    await queryClient.refetchQueries();
+    await expect.element(confirmButton).toBeDisabled();
+    await expect
+      .element(
+        page.getByText(
+          'Factory reset is unavailable while local discovery is failing.',
+        ),
+      )
+      .toBeVisible();
+
+    failDiscovery = false;
+    await queryClient.refetchQueries();
+    await expect.element(confirmButton).toBeEnabled();
+    expect(resetCalled).toBe(false);
+
+    await user.click(page.getByRole('button', { name: 'Cancel' }));
+    await expect.element(page.getByRole('alertdialog')).not.toBeInTheDocument();
+    await expect.poll(() => document.activeElement).toBe(actionsButtonEl);
   });
 
   test('does not classify discovered nodes as adoptable while devices list is delayed or failed', async ({
